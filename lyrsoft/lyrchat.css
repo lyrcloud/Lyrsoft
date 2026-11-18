@@ -987,3 +987,74 @@ body.lyrchat {
   font-size: 1rem;
   opacity: 1;
 }
+
+/* ---------------------------------------------------------------- Lyrbot, the AI helper (lyrchat-bot.js) */
+
+.avatar.lc-bot-av {
+  background: var(--brand);
+  color: #fff;
+}
+
+.avatar.lc-bot-av svg {
+  width: 62%;
+  height: 62%;
+}
+
+.avatar.small.lc-bot-av svg {
+  width: 72%;
+  height: 72%;
+}
+
+.lc-bot-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  vertical-align: 2px;
+}
+
+.lc-bot .chat-bubble a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.lc-bot .chat-bubble p {
+  margin: 0;
+}
+
+.lc-bot-typing {
+  padding: 4px !important;
+  background: none !important;
+}
+
+.lc-bot-error {
+  border: 1px solid var(--danger);
+  background: transparent !important;
+  color: var(--text) !important;
+}
+
+.lc-bot-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 10px;
+}
+
+.lc-bot-quick[hidden] {
+  display: none;
+}
+
+.lc-bot-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.lc-bot-note a {
+  color: var(--brand);
+}

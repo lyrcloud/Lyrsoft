@@ -43,7 +43,11 @@ Parameters:
   AnthropicSecretName:
     Type: String
     Default: lyrshop/anthropic
-    Description: Secrets Manager secret holding the Anthropic API key Lyrbot uses (shared with Lyrshop). Blank turns Lyrbot off.
+    Description: Secrets Manager secret holding the Anthropic API key Lyrbot falls back to when Gemini can't answer (shared with Lyrshop). Blank leaves Claude out.
+  GeminiSecretName:
+    Type: String
+    Default: lyrsoft/gemini
+    Description: Secrets Manager secret holding the Google Gemini API key Lyrbot tries first (free tier). Until it exists, Claude answers everything.
   MailFrom:
     Type: String
     Default: 'Lyrsoft <no-reply@lyrsoft.com>'
@@ -190,6 +194,14 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${FcmSecretName}-*'
+        # Lyrbot answers with Gemini first (create the secret to turn it on).
+        - PolicyName: GeminiSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GeminiSecretName}-*'
         - !If
           - HasAnthropicSecret
           - PolicyName: LyrbotSecret
@@ -209,7 +221,7 @@ Resources:
       Handler: work.handler
       Role: !GetAtt WorkFunctionRole.Arn
       MemorySize: 512
-      Timeout: 29 # Lyrbot replies come from Claude; API Gateway waits at most 30 seconds
+      Timeout: 29 # Lyrbot replies come from Gemini or Claude; API Gateway waits at most 30 seconds
       Environment:
         Variables:
           TABLE_NAME: !Ref WorkTable
@@ -219,6 +231,7 @@ Resources:
           MAIL_DOMAINS: !Join [',', !Ref MailDomains]
           CONTACT_MAILBOX: !Ref ContactMailbox
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
+          GEMINI_SECRET: !Ref GeminiSecretName
           FCM_SECRET: !Ref FcmSecretName
           APP_SECRET_NAME: !Ref AppSecret
           MAIL_FROM: !Ref MailFrom

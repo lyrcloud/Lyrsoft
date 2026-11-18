@@ -6,6 +6,7 @@
 //   #/new              new chat (phone number, email, co-workers, your Contacts)    #/group   new group
 //   #/contacts         your Lyrsoft Contacts: who's on Lyr Chat (chat or call them), and inviting the rest
 //   #/calls            call history     #/settings      notifications, install, blocked people, sign out
+//   #/lyrbot           Lyrbot, the AI helper pinned at the top of Chats (lyrchat-bot.js)
 //   #/call/<id>        an incoming call (opened from its notification)
 //   #/meet/<id>        join a group call or meeting
 //
@@ -20,6 +21,7 @@ import { ConversationView } from './conversation.js';
 import { createMeetings } from './meet.js';
 import { showSignIn } from './signin.js';
 import { APK_URL, inApp, isAndroid, showAndroidAppBar } from './android-app.js';
+import { lyrbotAvatar, lyrbotSnippet, mountLyrbot } from './lyrchat-bot.js';
 
 const TOKENS_KEY = 'lyrcloud.auth.tokens';
 const KEEP_KEY = 'lyrchat.tokens';
@@ -131,7 +133,7 @@ function parseRoute() {
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(query);
   if (parts[0] === 'chat' && parts[1]) return { view: 'chat', conv: parts[1], params };
-  if (['calls', 'contacts', 'requests', 'new', 'group', 'settings'].includes(parts[0])) return { view: parts[0], params };
+  if (['calls', 'contacts', 'requests', 'new', 'group', 'settings', 'lyrbot'].includes(parts[0])) return { view: parts[0], params };
   if (parts[0] === 'call' && parts[1]) return { view: 'incoming', callId: parts[1], params };
   if (parts[0] === 'meet' && parts[1]) return { view: 'meet', meetingId: parts[1], params };
   return { view: 'chats', params };
@@ -639,7 +641,7 @@ function shell() {
 function render() {
   shell();
   const { view } = S.route;
-  app.querySelector('.lc').classList.toggle('show-main', ['chat', 'meet'].includes(view));
+  app.querySelector('.lc').classList.toggle('show-main', ['chat', 'meet', 'lyrbot'].includes(view));
   renderSide();
   renderMain();
   renderBanner();
@@ -653,7 +655,7 @@ const tabs = () => {
   const tab = (hash, ico, label, on, badge = '') => `<a class="lc-tab${on ? ' on' : ''}" href="${hash}"><span class="lc-tab-ico">${ico}</span>${label}${badge}</a>`;
   return `<nav class="lc-tabs">
     ${S.me?.mailboxCount ? `<a class="lc-tab" href="/app/#/mail" title="Your team’s mailboxes in Lyrsoft Mail"><span class="lc-tab-ico">${icon('mail')}</span>Mail</a>` : ''}
-    ${tab('#/', icon('chat'), 'Chats', ['chats', 'chat', 'requests', 'new', 'group'].includes(v), unread ? `<b class="lc-badge">${unread}</b>` : '')}
+    ${tab('#/', icon('chat'), 'Chats', ['chats', 'chat', 'requests', 'new', 'group', 'lyrbot'].includes(v), unread ? `<b class="lc-badge">${unread}</b>` : '')}
     ${tab('#/contacts', icon('user'), 'Contacts', v === 'contacts', S.matches.size ? `<b class="lc-badge soft">${S.matches.size}</b>` : '')}
     ${tab('#/calls', icon('phone'), 'Calls', v === 'calls')}
     ${tab('#/settings', icon('settings'), 'Settings', v === 'settings')}
@@ -698,7 +700,10 @@ function chatsListHtml() {
   const onChat = S.matches.size && rows.length < 3 && !q
     ? `<a class="lc-row lc-requests" href="#/contacts"><span class="avatar lc-av group" aria-hidden="true">👤</span><span class="lc-row-main"><b>${S.matches.size} of your contacts ${S.matches.size === 1 ? 'is' : 'are'} on Lyr Chat</b><small>Say hello or give them a call</small></span></a>`
     : '';
-  return `${pushHint}${requests}${onChat}${rows.map(convRow).join('') || `<div class="lc-empty"><p>${q ? 'No chats match.' : 'No chats yet.'}</p><a class="btn primary" href="#/new">Start a chat</a></div>`}`;
+  const bot = !q || 'lyrbot ai help'.includes(q)
+    ? `<a class="lc-row lc-bot-row${S.route.view === 'lyrbot' ? ' current' : ''}" href="#/lyrbot">${lyrbotAvatar()}<span class="lc-row-main"><b>Lyrbot <span class="lc-bot-tag">AI</span></b><small>${esc(lyrbotSnippet())}</small></span></a>`
+    : '';
+  return `${pushHint}${requests}${bot}${onChat}${rows.map(convRow).join('') || `<div class="lc-empty"><p>${q ? 'No chats match.' : 'No chats yet.'}</p><a class="btn primary" href="#/new">Start a chat</a></div>`}`;
 }
 
 function chatsHtml() {
@@ -710,7 +715,7 @@ function chatsHtml() {
 
 function patchList() {
   const list = app.querySelector('.lc-list');
-  if (list && ['chats', 'chat'].includes(S.route.view)) list.innerHTML = chatsListHtml();
+  if (list && ['chats', 'chat', 'lyrbot'].includes(S.route.view)) list.innerHTML = chatsListHtml();
   else if (S.route.view === 'requests') renderSide();
   const tabsNode = app.querySelector('.lc-tabs');
   if (tabsNode) tabsNode.outerHTML = tabs();
@@ -1027,6 +1032,7 @@ function renderMain() {
   const main = app.querySelector('.lc-main');
   if (!main) return;
   const { view, conv } = S.route;
+  if (view !== 'lyrbot') delete main.dataset.bot;
   if (view === 'chat') {
     if (main.dataset.conv !== conv) {
       main.dataset.conv = conv;
@@ -1047,6 +1053,14 @@ function renderMain() {
   const old = main.dataset.conv && views.get(main.dataset.conv);
   if (old && !old.el?.closest('#call-root')) old.unmount();
   delete main.dataset.conv;
+  if (view === 'lyrbot') {
+    if (!main.dataset.bot) {
+      main.dataset.bot = '1';
+      const bot = mountLyrbot(main, { backIcon: icon('back'), onChange: patchList });
+      if (isWide()) bot.focus();
+    }
+    return;
+  }
   if (view === 'meet') {
     main.innerHTML = `<div class="lc-empty lc-join"><span class="lc-join-icon" aria-hidden="true">${icon('video')}</span><h2>Join the call</h2><p class="muted">Your browser will ask for your microphone and camera.</p>
       <div class="lc-invite-buttons"><button class="btn primary big" data-act="join" data-meeting="${esc(S.route.meetingId)}" data-video="0">📞 Join with audio</button><button class="btn big" data-act="join" data-meeting="${esc(S.route.meetingId)}" data-video="1">📹 Join with video</button></div>

@@ -148,7 +148,7 @@ npm run api    # local work API on http://localhost:8787 (in-memory data, fake A
 npm run dev    # site and app on http://localhost:5174
 ```
 
-Sign in locally with http://localhost:5174/?dev-login=lyrclouds@gmail.com (super admin) or any other email. Lyrbot answers locally only when `ANTHROPIC_API_KEY` is set for `npm run api`; otherwise it shows its contact fallback.
+Sign in locally with http://localhost:5174/?dev-login=lyrclouds@gmail.com (super admin) or any other email. Lyrbot answers locally when `GEMINI_API_KEY` and/or `ANTHROPIC_API_KEY` is set for `npm run api` (Gemini is tried first, Claude when Gemini is busy); otherwise it shows its contact fallback. In production the keys live in Secrets Manager as `lyrsoft/gemini` and `lyrshop/anthropic`.
 
 ## Deploy
 

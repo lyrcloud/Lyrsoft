@@ -134,6 +134,7 @@ const CONTACT_MAILBOX = (process.env.CONTACT_MAILBOX || 'support@lyrsoft.com').t
 const SITE_URL = (process.env.SITE_URL || 'https://lyrsoft.com').replace(/\/$/, '');
 // Secrets Manager secret holding the Anthropic API key for Lyrbot; ANTHROPIC_API_KEY wins (local dev).
 const ANTHROPIC_SECRET = process.env.ANTHROPIC_SECRET;
+const GEMINI_SECRET = process.env.GEMINI_SECRET;
 // Secrets Manager secret that signs unsubscribe links and mobile codes; APP_SECRET wins (local dev).
 const APP_SECRET_NAME = process.env.APP_SECRET_NAME;
 // SES sender for account emails, e.g. "Lyrsoft <no-reply@lyrsoft.com>"; without it none are sent.
@@ -1064,17 +1065,25 @@ async function submitContact(event) {
 
 // ------------------------------------------------------------------ Lyrbot
 
-let anthropicKey;
-async function getAnthropicKey() {
-  if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY;
-  if (!ANTHROPIC_SECRET) return null;
-  anthropicKey ??= (await new SecretsManagerClient({}).send(new GetSecretValueCommand({ SecretId: ANTHROPIC_SECRET }))).SecretString.trim();
-  return anthropicKey;
+// Lyrbot's AI keys from Secrets Manager (or env vars in local dev). A missing secret just leaves that AI out.
+const aiKeys = {};
+async function readKey(envName, secretId) {
+  if (process.env[envName]) return process.env[envName];
+  if (!secretId) return null;
+  if (!(secretId in aiKeys)) {
+    try {
+      aiKeys[secretId] = (await new SecretsManagerClient({}).send(new GetSecretValueCommand({ SecretId: secretId }))).SecretString.trim() || null;
+    } catch (error) {
+      console.error(`Lyrbot secret ${secretId}:`, error.name);
+      return null; // try again on the next request
+    }
+  }
+  return aiKeys[secretId];
 }
 
 async function lyrbotChat(event) {
-  const apiKey = await getAnthropicKey();
-  if (!apiKey) return json(503, { error: LYRBOT_FALLBACK_REPLY });
+  const [geminiKey, anthropicKey] = await Promise.all([readKey('GEMINI_API_KEY', GEMINI_SECRET), readKey('ANTHROPIC_API_KEY', ANTHROPIC_SECRET)]);
+  if (!geminiKey && !anthropicKey) return json(503, { error: LYRBOT_FALLBACK_REPLY });
   const body = parseBody(event);
   if (body === null) throw new HttpError(400, 'Invalid JSON body.');
   const conversation = cleanLyrbotMessages(body.messages);
@@ -1083,7 +1092,7 @@ async function lyrbotChat(event) {
     return json(429, { error: LYRBOT_HOURLY_MESSAGE });
   }
   if ((await countUse('lyrbot#all', 'day')) > LYRBOT_DAILY_LIMIT) return json(429, { error: LYRBOT_DAILY_MESSAGE });
-  const [status, reply] = await lyrbotReply(apiKey, conversation);
+  const [status, reply] = await lyrbotReply({ geminiKey, anthropicKey }, conversation, body.topic);
   return json(status, reply);
 }
 

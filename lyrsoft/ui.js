@@ -13,9 +13,9 @@ const esc = (value) =>
 function storedTheme() {
   try {
     const value = localStorage.getItem(THEME_KEY);
-    return THEMES.includes(value) ? value : 'system';
+    return THEMES.includes(value) ? value : 'light'; // light and glossy unless someone picks dark or device
   } catch {
-    return 'system';
+    return 'light';
   }
 }
 

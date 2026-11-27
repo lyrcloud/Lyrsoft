@@ -32,7 +32,8 @@
 //
 // Public routes: POST /public/contact, the lyrsoft.com contact form (each enquiry becomes an
 // item on the "Website leads" board and a conversation in the support@lyrsoft.com Lyrsoft Mail inbox),
-// POST /public/lyrbot, the site's help assistant (lyrbot.mjs), POST /public/call ("Decline" on a
+// POST /public/lyrbot, the site's help assistant (lyrbot.mjs), POST /public/lyrpay/callback (plans paid with
+// Lyrpay, billing.mjs), POST /public/call ("Decline" on a
 // Lyr Chat call notification, signed per call and person), and GET|POST /public/unsubscribe,
 // the signed link in product update emails. Lyrsoft Marketing adds /public/m/open|click|unsubscribe
 // (campaign tracking and unsubscribe links) and /public/subscribe (signup forms), served through
@@ -96,6 +97,7 @@ import { registerFinanceRoutes } from './finance.mjs';
 import { registerOpsRoutes } from './ops.mjs';
 import { registerSeoRoutes } from './seo.mjs';
 import { registerAdsRoutes } from './ads.mjs';
+import { registerBillingRoutes } from './billing.mjs';
 import { createPush } from './push.mjs';
 import { registerMarketingRoutes } from './marketing.mjs';
 import { CONTACT_LIMIT_PER_HOUR, cleanContact, contactSubject, contactText, leadsBoard, leadValues } from './leads.mjs';
@@ -921,6 +923,8 @@ const ops = registerOpsRoutes(route, { db: { get, put, del, queryAll, putMany, d
 
 registerSeoRoutes(route, { db: { get, put, del, queryAll }, HttpError, openWorkspace, now, newId, countUse: (key, period) => countUse(key, period) });
 
+const billing = registerBillingRoutes(route, { db: { get, put, queryAll, update: (params) => ddb.send(new UpdateCommand({ TableName: TABLE, ...params })) }, HttpError, openWorkspace, now, newId, siteUrl: SITE_URL });
+
 const adRevenue = registerAdsRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, openWorkspace, now, getAppSecret: () => getAppSecret() });
 
 const growth = registerGrowthRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, openWorkspace, now, newId, getAppSecret: () => getAppSecret() });
@@ -972,6 +976,13 @@ const marketing = registerMarketingRoutes(route, {
   publicBase: PUBLIC_BASE_URL,
   siteUrl: SITE_URL,
   continueSending,
+  // Contact forms file each message into a Lyrsoft Mail mailbox, if it exists, to reply from there.
+  fileToInbox: async (address, { from, subject, text, createdAt }) => {
+    if (!(await mailStore.getMailbox(address))) return false;
+    await mailStore.saveMessage(address, { direction: 'in', from, to: [address], replyTo: [from.address], subject, text, createdAt });
+    await mailStore.touchMailbox(address, 'lastReceivedAt');
+    return true;
+  },
 });
 
 // ------------------------------------------------------------------ public contact form
@@ -1125,6 +1136,10 @@ export const handler = async (event) => {
   try {
     if (method === 'POST' && path === '/public/contact') return await submitContact(event);
     if (method === 'POST' && path === '/public/lyrbot') return await lyrbotChat(event);
+    if (method === 'POST' && path === '/public/lyrpay/callback') {
+      const raw = event.isBase64Encoded ? Buffer.from(event.body || '', 'base64').toString('utf8') : event.body || '';
+      return await billing.publicCallback(raw, event.headers?.['lyrpay-signature']);
+    }
     if ((method === 'GET' || method === 'POST') && path === '/public/unsubscribe') return await unsubscribe(event, method);
     if (method === 'POST' && path === '/public/hr/punch') {
       const body = parseBody(event);

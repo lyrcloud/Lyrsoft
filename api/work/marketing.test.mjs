@@ -4,7 +4,9 @@ import { bodyToHtml, bodyToText, extractLinks, merge, renderCampaignEmail } from
 import {
   audienceOf,
   cleanCampaign,
+  cleanContactSubmission,
   cleanForm,
+  contactSubmissionEmail,
   cleanSettings,
   cleanSignup,
   cleanSubscriber,
@@ -147,4 +149,26 @@ test('signup forms and submissions', () => {
   assert.equal(cleanSignup({ email: 'a@x.io', website: 'spam' }), null);
   assert.deepEqual(cleanSignup({ email: 'A@X.io', name: 'A' }), { email: 'a@x.io', name: 'A' });
   assert.throws(() => cleanSignup({ email: 'bad' }), ValidationError);
+});
+
+test('contact forms keep the message, extra fields and an opt-in', () => {
+  const form = cleanForm({ kind: 'contact', name: 'Lyrcloud contact sales', inbox: 'Support@Lyrcloud.com', site: 'lyrcloud.com', askName: false });
+  assert.equal(form.kind, 'contact');
+  assert.equal(form.askName, true);
+  assert.equal(form.inbox, 'support@lyrcloud.com');
+  assert.equal(form.buttonLabel, 'Send message');
+  assert.equal(cleanForm({ inbox: 'support@x.io' }).inbox, '');
+  assert.throws(() => cleanForm({ kind: 'contact', inbox: 'nope' }), ValidationError);
+  assert.equal(cleanContactSubmission({ name: 'A', email: 'a@x.io', message: 'hi', website: 'bot' }), null);
+  assert.throws(() => cleanContactSubmission({ email: 'a@x.io', message: 'hi' }), ValidationError);
+  assert.throws(() => cleanContactSubmission({ name: 'A', email: 'a@x.io', message: '' }), ValidationError);
+  const s = cleanContactSubmission({ name: 'Ann', email: 'ANN@x.io', message: 'Need a CDN', company: 'X', traffic: '1–50 TB', 'bad key': 'x', subscribe: 'yes', page: 'javascript:1' });
+  assert.equal(s.email, 'ann@x.io');
+  assert.deepEqual(s.fields, { traffic: '1–50 TB' });
+  assert.equal(s.subscribe, true);
+  assert.equal(s.page, '');
+  const mail = contactSubmissionEmail(form, s);
+  assert.match(mail.subject, /^lyrcloud\.com: message from Ann \(X\)$/);
+  assert.match(mail.text, /Traffic: 1–50 TB/);
+  assert.match(mail.text, /Product news: Yes/);
 });

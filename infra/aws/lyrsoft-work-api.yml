@@ -24,7 +24,7 @@ Parameters:
     Default: lyrclouds@gmail.com
   AllowedOrigins:
     Type: CommaDelimitedList
-    Default: 'https://lyrsoft.com,http://localhost:5174'
+    Default: 'https://lyrsoft.com,http://localhost:5174,https://www.lyrcloud.com,https://lyrcloud.com,http://localhost:5173'
   MailDomains:
     Type: CommaDelimitedList
     Default: 'lyrsoft.com,lyrcloud.com,lyrtrip.com,lyrshop.com,lyrpay.com,mrshihab.com'
@@ -202,6 +202,14 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GeminiSecretName}-*'
+        # Lyrsoft plans paid with Lyrpay (billing.mjs); the secret is saved outside this stack once the app is added in Lyrpay.
+        - PolicyName: LyrpaySecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:lyrsoft/lyrpay-*'
         - !If
           - HasAnthropicSecret
           - PolicyName: LyrbotSecret
@@ -232,6 +240,7 @@ Resources:
           CONTACT_MAILBOX: !Ref ContactMailbox
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
           GEMINI_SECRET: !Ref GeminiSecretName
+          LYRPAY_SECRET_NAME: lyrsoft/lyrpay
           FCM_SECRET: !Ref FcmSecretName
           APP_SECRET_NAME: !Ref AppSecret
           MAIL_FROM: !Ref MailFrom
@@ -542,6 +551,14 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: 'POST /public/contact'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: NONE
+
+  LyrpayCallbackRoute: # Lyrsoft plans: Lyrpay's signed payment callback (billing.mjs)
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /public/lyrpay/callback'
       Target: !Sub 'integrations/${LambdaIntegration}'
       AuthorizationType: NONE
 

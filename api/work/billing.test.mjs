@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { currentPlan, extendPaidThrough, paidPlan, priceCents } from '../../lyrsoft/plans.js';
+
+test('plan prices: yearly is ten months, free and enterprise are not sold online', () => {
+  assert.equal(priceCents('starter', 'month'), 1900);
+  assert.equal(priceCents('business', 'year'), 49000);
+  assert.equal(priceCents('free', 'month'), null);
+  assert.equal(priceCents('enterprise', 'month'), null);
+  assert.equal(priceCents('starter', 'week'), null);
+  assert.equal(paidPlan('nope'), null);
+});
+
+test('paying adds on before the end, starts today after it lapsed, and keeps month ends sane', () => {
+  const now = new Date('2026-11-27T10:00:00Z');
+  assert.equal(extendPaidThrough(null, 'month', now), '2026-12-27T10:00:00.000Z');
+  assert.equal(extendPaidThrough('2026-12-10T00:00:00.000Z', 'month', now), '2027-01-10T00:00:00.000Z');
+  assert.equal(extendPaidThrough('2026-01-01T00:00:00.000Z', 'year', now), '2027-11-27T10:00:00.000Z');
+  assert.equal(extendPaidThrough(null, 'month', new Date('2027-01-31T00:00:00Z')), '2027-02-28T00:00:00.000Z');
+});
+
+test('a workspace is on its paid plan until the paid-through date, then Free', () => {
+  const now = new Date('2026-11-27T10:00:00Z');
+  assert.equal(currentPlan(null, now).plan, 'free');
+  assert.equal(currentPlan({ plan: 'business', period: 'year', paidThrough: '2027-01-01T00:00:00Z' }, now).plan, 'business');
+  const lapsed = currentPlan({ plan: 'starter', paidThrough: '2026-11-01T00:00:00Z' }, now);
+  assert.equal(lapsed.plan, 'free');
+  assert.equal(lapsed.lapsed, true);
+});

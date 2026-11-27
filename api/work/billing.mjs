@@ -1,0 +1,157 @@
+// Lyrsoft plans, paid with Lyrpay. Each workspace is on Free or a paid plan (lyrsoft/plans.js) until its
+// paid-through date; owners and admins pay for a month or a year from their Lyrpay balance, and paying again
+// before the end adds on. Nothing renews by itself: Lyrpay payments are approved by the customer each time.
+//
+//   GET  /workspaces/{ws}/billing                    { plan, plans, orders, lyrpayReady }
+//   POST /workspaces/{ws}/billing/checkout           { plan, period: month|year } -> { url } on lyrpay.com
+//   POST /workspaces/{ws}/billing/orders/{id}/check  asks Lyrpay about an order (after the customer comes back)
+//   POST /public/lyrpay/callback                     Lyrpay's signed "payment.paid" callback
+//
+// Rows (lyrsoft-work table):
+//   WS#<ws>        PLAN              { plan, period, paidThrough, updatedAt, lastOrder }
+//   WS#<ws>        BILLORD#<id>      an order: plan, period, amountCents, status pending|paid|failed, paymentId
+//   BILLORD#<id>   META              { wsId } so a callback finds its workspace
+import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { currentPlan, extendPaidThrough, PERIODS, paidPlan, PLANS, priceCents } from '../../lyrsoft/plans.js';
+import * as lyrpay from './lyrpay.mjs';
+import { ID_RE } from './model.mjs';
+
+const SECRET = process.env.LYRPAY_SECRET_NAME || '';
+let keysCache = null;
+let keysAt = 0;
+async function getKeys() {
+  if (!SECRET) return null;
+  if (keysCache && Date.now() - keysAt < 300_000) return keysCache;
+  try {
+    keysCache = JSON.parse((await new SecretsManagerClient({}).send(new GetSecretValueCommand({ SecretId: SECRET }))).SecretString);
+  } catch (error) {
+    if (error.name !== 'ResourceNotFoundException') console.error('lyrpay secret', error.name);
+    keysCache = null;
+  }
+  keysAt = Date.now();
+  return keysCache;
+}
+
+export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now, newId, siteUrl }) {
+  const { get, put, queryAll, update } = db;
+
+  const orderOut = ({ PK, SK, ...o }) => o;
+  async function manage(me, ws) {
+    const { workspace, role } = await openWorkspace(me, ws);
+    if (!['owner', 'admin'].includes(role)) throw new HttpError(403, 'Only workspace owners and admins can change the plan.');
+    return workspace;
+  }
+
+  // Marks an order paid and moves the workspace's paid-through date on, once (conditional on "pending").
+  async function applyPaid(order, payment) {
+    if (lyrpay.paidCents(payment) !== order.amountCents || payment.currency !== 'USD') {
+      console.error('Lyrpay amount mismatch', order.id, payment.amount, payment.currency);
+      return false;
+    }
+    const at = now();
+    try {
+      await update({
+        Key: { PK: `WS#${order.wsId}`, SK: `BILLORD#${order.id}` },
+        UpdateExpression: 'SET #s = :paid, paidAt = :at, payer = :payer',
+        ConditionExpression: '#s = :pending',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':paid': 'paid', ':pending': 'pending', ':at': at, ':payer': payment.customer || '' },
+      });
+    } catch (error) {
+      if (error.name === 'ConditionalCheckFailedException') return true; // already applied
+      throw error;
+    }
+    const row = await get(`WS#${order.wsId}`, 'PLAN');
+    const active = currentPlan(row);
+    // Switching plans starts the new one today; renewing the same plan adds on.
+    const from = active.active && active.plan === order.plan ? active.paidThrough : null;
+    await put({ PK: `WS#${order.wsId}`, SK: 'PLAN', plan: order.plan, period: order.period, paidThrough: extendPaidThrough(from, order.period), updatedAt: at, lastOrder: order.id });
+    return true;
+  }
+
+  async function checkOrder(order) {
+    if (order.status !== 'pending' || !lyrpay.isLyrpay(order.paymentId)) return order;
+    const keys = await getKeys();
+    const payment = await lyrpay.getPayment(keys, order.paymentId);
+    if (payment.status === 'paid') await applyPaid(order, payment);
+    else if (['expired', 'cancelled', 'failed'].includes(payment.status)) {
+      await update({ Key: { PK: `WS#${order.wsId}`, SK: `BILLORD#${order.id}` }, UpdateExpression: 'SET #s = :f', ConditionExpression: '#s = :p', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':f': 'failed', ':p': 'pending' } }).catch(() => {});
+    }
+    return get(`WS#${order.wsId}`, `BILLORD#${order.id}`);
+  }
+
+  route('GET', '/workspaces/{ws}/billing', async (me, { ws }) => {
+    const { role } = await openWorkspace(me, ws);
+    const [row, orders, keys] = await Promise.all([
+      get(`WS#${ws}`, 'PLAN'),
+      queryAll({ KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `WS#${ws}`, ':sk': 'BILLORD#' } }),
+      getKeys(),
+    ]);
+    return {
+      plan: currentPlan(row),
+      plans: PLANS,
+      canManage: ['owner', 'admin'].includes(role),
+      lyrpayReady: lyrpay.usable(keys),
+      orders: orders.map(orderOut).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 50),
+    };
+  });
+
+  route('POST', '/workspaces/{ws}/billing/checkout', async (me, { ws }, body) => {
+    const workspace = await manage(me, ws);
+    const plan = paidPlan(body.plan);
+    const period = PERIODS[body.period] ? body.period : null;
+    if (!plan || !period) throw new HttpError(400, 'Choose a paid plan and monthly or yearly.');
+    const keys = await getKeys();
+    if (!lyrpay.usable(keys)) throw new HttpError(503, 'Pay with Lyrpay isn’t switched on yet. Please contact support@lyrsoft.com.');
+    const id = newId();
+    const amountCents = priceCents(plan.id, period);
+    const at = now();
+    const back = `${siteUrl}/app/#/w/${encodeURIComponent(ws)}/billing`;
+    let payment;
+    try {
+      payment = await lyrpay.openPayment(keys, {
+        orderId: `lyrsoft-plan-${id}`,
+        amountCents,
+        title: `Lyrsoft ${plan.name} (${PERIODS[period].label.toLowerCase()}) for ${workspace.name}`,
+        returnUrl: `${back}?order=${id}`,
+        cancelUrl: back,
+        metadata: { workspace: ws, plan: plan.id, period },
+        email: me.email,
+      });
+    } catch (error) {
+      if (error instanceof lyrpay.LyrpayError) throw new HttpError(502, `Lyrpay: ${error.message}`);
+      throw error;
+    }
+    await put({ PK: `WS#${ws}`, SK: `BILLORD#${id}`, id, wsId: ws, plan: plan.id, period, amountCents, status: 'pending', paymentId: payment.id, createdAt: at, createdBy: me.email });
+    await put({ PK: `BILLORD#${id}`, SK: 'META', wsId: ws });
+    return [201, { url: payment.url, orderId: id }];
+  });
+
+  route('POST', '/workspaces/{ws}/billing/orders/{id}/check', async (me, { ws, id }) => {
+    await openWorkspace(me, ws);
+    const order = ID_RE.test(id) ? await get(`WS#${ws}`, `BILLORD#${id}`) : null;
+    if (!order) throw new HttpError(404, 'Order not found.');
+    try {
+      const fresh = await checkOrder(order);
+      return { order: orderOut(fresh), plan: currentPlan(await get(`WS#${ws}`, 'PLAN')) };
+    } catch (error) {
+      if (error instanceof lyrpay.LyrpayError) throw new HttpError(502, `Lyrpay: ${error.message}`);
+      throw error;
+    }
+  });
+
+  // Lyrpay's callback: the raw body is what's signed.
+  async function publicCallback(rawBody, signatureHeader) {
+    const message = lyrpay.verify(await getKeys(), rawBody, signatureHeader);
+    if (!message) return { statusCode: 401, body: 'bad signature' };
+    const payment = message.payment || {};
+    const id = String(payment.reference || '').replace(/^lyrsoft-plan-/, '');
+    const meta = ID_RE.test(id) ? await get(`BILLORD#${id}`, 'META') : null;
+    const order = meta ? await get(`WS#${meta.wsId}`, `BILLORD#${id}`) : null;
+    if (!order) return { statusCode: 200, body: 'unknown order' }; // not ours: don't make Lyrpay retry
+    if (message.type === 'payment.paid' && payment.status === 'paid' && payment.id === order.paymentId) await applyPaid(order, payment);
+    return { statusCode: 200, body: 'ok' };
+  }
+
+  return { publicCallback };
+}

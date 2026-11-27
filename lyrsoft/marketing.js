@@ -9,7 +9,7 @@ const TABS = [
   ['overview', '📊 Overview'],
   ['campaigns', '✉ Campaigns'],
   ['audience', '👥 Audience'],
-  ['forms', '📝 Signup forms'],
+  ['forms', '📝 Forms'],
   ['settings', '⚙ Settings'],
 ];
 const STATUS_LABELS = { draft: 'Draft', scheduled: 'Scheduled', sending: 'Sending', sent: 'Sent', cancelled: 'Stopped' };
@@ -33,7 +33,7 @@ Thanks for reading,
 The team`;
 
 export function createMarketing({ api, esc, toast, render, go, formatDateTime, getMe, getWs }) {
-  const m = { ws: null, overview: null, subscribers: null, campaign: null, recipients: null, recipientFilter: 'all', query: '', filter: 'subscribed', selected: new Set(), preview: 'desktop' };
+  const m = { messages: {}, ws: null, overview: null, subscribers: null, campaign: null, recipients: null, recipientFilter: 'all', query: '', filter: 'subscribed', selected: new Set(), preview: 'desktop' };
   let route = null;
   let saveTimer = null;
   let pollTimer = null;
@@ -421,7 +421,18 @@ export function createMarketing({ api, esc, toast, render, go, formatDateTime, g
 
   // ---------------------------------------------------------------- forms
 
-  const embedCode = (f) => `<form action="${f.url}" method="post" style="display:flex;flex-wrap:wrap;gap:8px;max-width:440px;font-family:inherit">
+  const field = 'padding:10px 12px;border:1px solid #cfd1e0;border-radius:8px;font:inherit';
+  const contactEmbed = (f) => `<form action="${f.url}" method="post" style="display:grid;gap:10px;max-width:480px;font-family:inherit">
+  <input name="name" required placeholder="Your name" autocomplete="name" style="${field}">
+  <input name="email" type="email" required placeholder="you@example.com" autocomplete="email" style="${field}">
+  <input name="company" placeholder="Company (optional)" autocomplete="organization" style="${field}">
+  <textarea name="message" required rows="4" placeholder="How can we help?" style="${field}"></textarea>
+  <label style="font-size:14px"><input type="checkbox" name="subscribe" value="yes"> Email me product news</label>
+  <input name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-5000px">
+  <button type="submit" style="padding:11px 18px;border:0;border-radius:8px;background:${esc(m.overview.settings.color || DEFAULT_COLOR)};color:#fff;font-weight:600;cursor:pointer">${esc(f.buttonLabel)}</button>
+</form>`;
+  const embedCode = (f) => (f.kind === 'contact' ? contactEmbed(f) : signupEmbed(f));
+  const signupEmbed = (f) => `<form action="${f.url}" method="post" style="display:flex;flex-wrap:wrap;gap:8px;max-width:440px;font-family:inherit">
 ${f.askName ? '  <input name="name" placeholder="Your name" autocomplete="name" style="flex:1 1 160px;padding:10px 12px;border:1px solid #cfd1e0;border-radius:8px">\n' : ''}  <input name="email" type="email" required placeholder="you@example.com" autocomplete="email" style="flex:1 1 200px;padding:10px 12px;border:1px solid #cfd1e0;border-radius:8px">
   <input name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-5000px">
   <button type="submit" style="padding:10px 18px;border:0;border-radius:8px;background:${esc(m.overview.settings.color || DEFAULT_COLOR)};color:#fff;font-weight:600;cursor:pointer">${esc(f.buttonLabel)}</button>
@@ -430,12 +441,12 @@ ${f.askName ? '  <input name="name" placeholder="Your name" autocomplete="name" 
   function formsView() {
     const forms = m.overview.forms;
     return `
-      <div class="panel-head spread mkt-section-head"><p class="muted">Collect subscribers anywhere: share the hosted page, or paste the form into your own website.</p><button class="btn primary" data-click="mkt-new-form">+ New signup form</button></div>
+      <div class="panel-head spread mkt-section-head"><p class="muted">Signup forms collect subscribers; contact forms collect messages from your websites, file them into a Mail inbox and add people who opt in. Share the hosted page or paste the form into any website.</p><button class="btn primary" data-click="mkt-new-form">+ New form</button></div>
       ${forms.length ? forms.map((f) => `
         <section class="panel mkt-form-card">
           <div class="panel-head spread">
-            <div><h2 class="mkt-h2">${esc(f.name)}</h2><p class="muted small">${plural(f.submissions || 0, 'signup')}${f.tags.length ? ` · tags new people ${f.tags.map((t) => `“${esc(t)}”`).join(', ')}` : ''}</p></div>
-            <div class="row"><button class="btn small" data-click="mkt-edit-form" data-id="${esc(f.id)}">✎ Edit</button><button class="btn small ghost danger" data-click="mkt-delete-form" data-id="${esc(f.id)}">Delete</button></div>
+            <div><h2 class="mkt-h2">${esc(f.name)} <span class="mkt-badge">${f.kind === 'contact' ? 'Contact form' : 'Signup form'}</span></h2><p class="muted small">${f.kind === 'contact' ? plural(f.submissions || 0, 'message') : plural(f.submissions || 0, 'signup')}${f.site ? ` · ${esc(f.site)}` : ''}${f.inbox ? ` · files into ${esc(f.inbox)}` : ''}${f.tags.length ? ` · tags ${f.kind === 'contact' ? 'people who opt in' : 'new people'} ${f.tags.map((t) => `“${esc(t)}”`).join(', ')}` : ''}</p><p class="muted small">Form ID <code>${esc(f.id)}</code></p></div>
+            <div class="row">${f.kind === 'contact' ? `<button class="btn small" data-click="mkt-form-messages" data-id="${esc(f.id)}">${m.messages[f.id] ? 'Hide messages' : '✉ Messages'}</button>` : ''}<button class="btn small" data-click="mkt-edit-form" data-id="${esc(f.id)}">✎ Edit</button><button class="btn small ghost danger" data-click="mkt-delete-form" data-id="${esc(f.id)}">Delete</button></div>
           </div>
           <label class="mkt-copy">Hosted signup page
             <span class="row"><input readonly value="${esc(f.url)}" /><button class="btn small" data-click="mkt-copy" data-text="${esc(f.url)}">Copy</button><a class="btn small" href="${esc(f.url)}" target="_blank" rel="noopener">Open ↗</a></span>
@@ -444,13 +455,30 @@ ${f.askName ? '  <input name="name" placeholder="Your name" autocomplete="name" 
             <textarea readonly rows="5">${esc(embedCode(f))}</textarea>
             <span class="row"><button class="btn small" data-click="mkt-copy" data-form="${esc(f.id)}">Copy HTML</button></span>
           </label>
+          ${m.messages[f.id] ? messagesView(f, m.messages[f.id]) : ''}
         </section>`).join('') : `
       <section class="panel empty mkt-empty">
         <div class="mkt-empty-icon" aria-hidden="true">📝</div>
-        <h2>No signup forms yet</h2>
-        <p class="muted">A form gives you a shareable signup page and HTML for your website. New subscribers are tagged however you like.</p>
-        <button class="btn primary" data-click="mkt-new-form">Create a signup form</button>
+        <h2>No forms yet</h2>
+        <p class="muted">A form gives you a shareable page and HTML for your website: a signup form for subscribers, or a contact form for messages.</p>
+        <button class="btn primary" data-click="mkt-new-form">Create a form</button>
       </section>`}`;
+  }
+
+  function messagesView(f, list) {
+    if (!list.length) return '<p class="muted mkt-messages-empty">No messages yet.</p>';
+    return `<div class="mkt-messages">
+      <div class="row spread"><b>${plural(list.length, 'message')}</b><button class="btn small" data-click="mkt-export-messages" data-id="${esc(f.id)}">Export CSV</button></div>
+      ${list.map((x) => `
+        <article class="mkt-message">
+          <div class="row spread"><div><b>${esc(x.name)}</b> <a href="mailto:${esc(x.email)}">${esc(x.email)}</a>${x.phone ? ` · ${esc(x.phone)}` : ''}${x.company ? ` · ${esc(x.company)}` : ''}${x.subscribe ? ' <span class="mkt-badge ok">opted in</span>' : ''}</div>
+            <div class="row"><span class="muted small">${esc(formatDateTime(x.createdAt))}</span><button class="btn small ghost danger" data-click="mkt-delete-message" data-form="${esc(f.id)}" data-id="${esc(x.id)}" aria-label="Delete message">✕</button></div></div>
+          ${x.subject ? `<p><b>${esc(x.subject)}</b></p>` : ''}
+          <p class="mkt-message-text">${esc(x.message)}</p>
+          ${Object.keys(x.fields || {}).length || x.page ? `<p class="muted small">${Object.entries(x.fields || {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(' · ')}${x.page ? ` · from <a href="${esc(x.page)}" target="_blank" rel="noopener">${esc(x.page.replace(/^https?:\/\//, ''))}</a>` : ''}</p>` : ''}
+          ${x.filedTo ? `<p class="muted small">Filed in Mail · ${esc(x.filedTo)}</p>` : ''}
+        </article>`).join('')}
+    </div>`;
   }
 
   // ---------------------------------------------------------------- settings
@@ -665,10 +693,15 @@ ${f.askName ? '  <input name="name" placeholder="Your name" autocomplete="name" 
   }
 
   async function formDialog(existing) {
-    const f = existing || { name: '', title: 'Join our newsletter', description: '', buttonLabel: 'Subscribe', successMessage: 'Thanks! You’re subscribed.', askName: true, tags: [], redirectUrl: '', consent: '' };
+    const f = existing || { kind: 'signup', name: '', title: 'Join our newsletter', description: '', buttonLabel: 'Subscribe', successMessage: 'Thanks! You’re subscribed.', askName: true, tags: [], redirectUrl: '', consent: '', inbox: '', site: '' };
     return openDialog(`
-      <form><h2>${existing ? 'Edit signup form' : 'New signup form'}</h2>
+      <form><h2>${existing ? `Edit ${f.kind === 'contact' ? 'contact' : 'signup'} form` : 'New form'}</h2>
+        ${existing ? `<input type="hidden" name="kind" value="${esc(f.kind || 'signup')}" />` : `<label>Type<select name="kind"><option value="signup">Signup form: collects subscribers</option><option value="contact">Contact form: collects messages</option></select></label>`}
         <label>Name <span class="muted small">just for you</span><input name="name" maxlength="80" required value="${esc(f.name)}" placeholder="e.g. Website footer" /></label>
+        <div class="form-grid">
+          <label>Website <span class="muted small">optional, where it’s used</span><input name="site" maxlength="80" value="${esc(f.site || '')}" placeholder="lyrsoft.com" /></label>
+          <label>Inbox <span class="muted small">contact forms: a Mail mailbox to file messages in</span><input name="inbox" type="email" value="${esc(f.inbox || '')}" placeholder="support@lyrsoft.com" /></label>
+        </div>
         <label>Heading<input name="title" maxlength="120" value="${esc(f.title)}" /></label>
         <label>Description <span class="muted small">optional</span><textarea name="description" rows="2" maxlength="600">${esc(f.description)}</textarea></label>
         <div class="form-grid">
@@ -906,7 +939,7 @@ ${f.askName ? '  <input name="name" placeholder="Your name" autocomplete="name" 
       if (!values) return;
       await api('POST', path('/forms'), { ...values, askName: values.askName === 'on', tags: splitTags(values.tags) });
       await loadOverview();
-      toast('Signup form created');
+      toast(values.kind === 'contact' ? 'Contact form created' : 'Signup form created');
       render();
     }),
     'mkt-edit-form': guard(async (target) => {
@@ -925,6 +958,30 @@ ${f.askName ? '  <input name="name" placeholder="Your name" autocomplete="name" 
       await loadOverview();
       render();
     }),
+    'mkt-form-messages': guard(async (target) => {
+      const id = target.dataset.id;
+      if (m.messages[id]) delete m.messages[id];
+      else m.messages[id] = (await api('GET', path(`/forms/${encodeURIComponent(id)}/submissions`))).submissions;
+      render();
+    }),
+    'mkt-delete-message': guard(async (target) => {
+      const { form, id } = target.dataset;
+      if (!confirm('Delete this message for good?')) return;
+      await api('DELETE', path(`/forms/${encodeURIComponent(form)}/submissions/${encodeURIComponent(id)}`));
+      m.messages[form] = (m.messages[form] || []).filter((x) => x.id !== id);
+      render();
+    }),
+    'mkt-export-messages': (target) => {
+      const list = m.messages[target.dataset.id] || [];
+      const keys = [...new Set(list.flatMap((x) => Object.keys(x.fields || {})))];
+      const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const rows = [['Date', 'Name', 'Email', 'Phone', 'Company', 'Subject', 'Message', ...keys, 'Page', 'Opted in'],
+        ...list.map((x) => [x.createdAt, x.name, x.email, x.phone, x.company, x.subject, x.message, ...keys.map((k) => x.fields?.[k]), x.page, x.subscribe ? 'yes' : 'no'])];
+      const blob = new Blob([`\ufeff${rows.map((r) => r.map(cell).join(',')).join('\n')}`], { type: 'text/csv' });
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `messages-${new Date().toISOString().slice(0, 10)}.csv` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    },
     'mkt-copy': async (target) => {
       const f = target.dataset.form && m.overview.forms.find((x) => x.id === target.dataset.form);
       const text = f ? embedCode(f) : target.dataset.text;

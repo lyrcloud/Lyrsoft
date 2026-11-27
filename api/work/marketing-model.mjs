@@ -150,20 +150,86 @@ export function senderFor(settings, defaultFrom) {
 
 // ------------------------------------------------------------------ signup forms
 
+// kind: 'signup' (email and name, adds a subscriber) or 'contact' (a message for the team: every submission
+// is kept on the form and, when `inbox` names a Lyrsoft Mail mailbox, filed there to reply to; the sender
+// joins the audience only if they tick the opt-in box).
+export const FORM_KINDS = ['signup', 'contact'];
 export function cleanForm(input) {
   if (!input || typeof input !== 'object') fail('Send a form.');
+  const kind = input.kind === 'contact' ? 'contact' : 'signup';
+  const contact = kind === 'contact';
   const redirectUrl = text(input.redirectUrl, 500);
   if (redirectUrl && !/^https:\/\/\S+$/i.test(redirectUrl)) fail('The thank-you page must be an https:// link.');
+  const inbox = cleanEmail(input.inbox);
+  if (inbox && !validEmail(inbox)) fail('The inbox must be an email address like support@example.com.');
   return {
-    name: text(input.name, 80) || 'Signup form',
-    title: text(input.title, 120) || 'Join our newsletter',
+    kind,
+    name: text(input.name, 80) || (contact ? 'Contact form' : 'Signup form'),
+    title: text(input.title, 120) || (contact ? 'Contact us' : 'Join our newsletter'),
     description: multiline(input.description, 600),
-    buttonLabel: text(input.buttonLabel, 40) || 'Subscribe',
-    successMessage: text(input.successMessage, 300) || 'Thanks! You’re subscribed.',
-    askName: input.askName !== false,
+    buttonLabel: text(input.buttonLabel, 40) || (contact ? 'Send message' : 'Subscribe'),
+    successMessage: text(input.successMessage, 300) || (contact ? 'Thanks! Your message reached the team. We’ll reply soon.' : 'Thanks! You’re subscribed.'),
+    askName: contact ? true : input.askName !== false,
     tags: cleanTags(input.tags),
     redirectUrl,
     consent: text(input.consent, 300),
+    inbox: contact ? inbox : '',
+    site: text(input.site, 80),
+  };
+}
+
+// Fields a contact form knows; anything else a website sends (service, budget, plan …) is kept under `fields`.
+const CONTACT_KNOWN = new Set(['name', 'email', 'phone', 'company', 'subject', 'message', 'website', 'subscribe', 'page', 'w', 'f']);
+const FIELD_KEY_RE = /^[a-z][a-z0-9_]{0,30}$/i;
+export const CONTACT_FIELDS_MAX = 12;
+
+// A submission to a contact form. Returns null for a bot (the hidden "website" field). Throws on bad input.
+export function cleanContactSubmission(body) {
+  if (text(body?.website, 200)) return null;
+  const email = cleanEmail(body?.email);
+  const name = text(body?.name, 120);
+  const message = multiline(body?.message, 5000);
+  if (!name) fail('Please tell us your name.');
+  if (!validEmail(email)) fail('Please enter a valid email address.');
+  if (message.length < 2) fail('Please write a message.');
+  const fields = {};
+  for (const [key, value] of Object.entries(body || {})) {
+    if (CONTACT_KNOWN.has(key) || !FIELD_KEY_RE.test(key) || Object.keys(fields).length >= CONTACT_FIELDS_MAX) continue;
+    const clean = text(value, 300);
+    if (clean) fields[key] = clean;
+  }
+  const page = text(body?.page, 300);
+  return {
+    email,
+    name,
+    phone: text(body?.phone, 40),
+    company: text(body?.company, 120),
+    subject: text(body?.subject, 160),
+    message,
+    fields,
+    page: /^https?:\/\//i.test(page) ? page : '',
+    subscribe: [true, 'true', 'on', 'yes', '1'].includes(body?.subscribe),
+  };
+}
+
+const labelOf = (key) => key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase());
+export const fieldLabel = labelOf;
+
+// The email filed into the form's inbox for one contact submission.
+export function contactSubmissionEmail(form, s) {
+  const details = [
+    ['Name', s.name],
+    ['Email', s.email],
+    ['Phone', s.phone],
+    ['Company', s.company],
+    ...Object.entries(s.fields || {}).map(([key, value]) => [labelOf(key), value]),
+    ['Page', s.page],
+    ['Product news', s.subscribe ? 'Yes, opted in' : ''],
+  ].filter(([, value]) => value);
+  const where = form.site || form.name;
+  return {
+    subject: s.subject ? `${s.subject} · ${s.name}` : `${where}: message from ${s.name}${s.company ? ` (${s.company})` : ''}`,
+    text: [s.message, '', '—', ...details.map(([label, value]) => `${label}: ${value}`), '', `Sent from the “${form.name}” form in Lyrsoft Marketing.`].join('\n'),
   };
 }
 

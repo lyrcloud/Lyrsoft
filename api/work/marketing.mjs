@@ -20,6 +20,8 @@
 //   POST   /workspaces/{ws}/marketing/campaigns/{id}/cancel unschedule, or stop a send part-way
 //   GET    /workspaces/{ws}/marketing/campaigns/{id}/recipients
 //   POST|PATCH|DELETE /workspaces/{ws}/marketing/forms[/{id}]
+//   GET    /workspaces/{ws}/marketing/forms/{id}/submissions          contact form messages, newest first
+//   DELETE /workspaces/{ws}/marketing/forms/{id}/submissions/{sid}
 //
 // Public (no sign-in), served at https://lyrsoft.com/public/… through CloudFront:
 //   GET  /public/m/open         1×1 pixel that counts an open
@@ -36,7 +38,8 @@
 //   MKT#<ws>        SETTINGS          sender settings
 //   MKT#<ws>        SUB#<email>       subscriber
 //   MKT#<ws>        CAMP#<id>         campaign (s_<stat> counters)  GSI1: MKT_ACTIVE / <time>#<ws>#<id> while scheduled or sending
-//   MKT#<ws>        FORM#<id>         signup form
+//   MKT#<ws>        FORM#<id>         signup or contact form
+//   MKT#<ws>        FSUB#<id>#<at>#<r> a contact form submission
 //   MKTC#<id>       R#<email>         a campaign's recipient: queued, sent or failed, opened, clicked
 //   RATE#mkt#<ws>   <day>             emails sent today (sending limit)
 import { escapeHtml, renderCampaignEmail } from '../../lyrsoft/marketing-email.js';
@@ -47,6 +50,7 @@ import {
   campaignLinks,
   campaignStats,
   cleanCampaign,
+  cleanContactSubmission,
   cleanEmail,
   cleanForm,
   cleanSettings,
@@ -54,6 +58,7 @@ import {
   cleanSubscriber,
   cleanTags,
   clickTarget,
+  contactSubmissionEmail,
   DAILY_LIMIT,
   FORMS_MAX,
   IMPORT_BATCH_MAX,
@@ -78,7 +83,7 @@ const PIXEL = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBR
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function registerMarketingRoutes(route, deps) {
-  const { db, HttpError, openWorkspace, isStaff, now, newId, sendRaw, getAppSecret, defaultFrom, mailDomains, publicBase, siteUrl, continueSending } = deps;
+  const { db, HttpError, openWorkspace, isStaff, now, newId, sendRaw, getAppSecret, defaultFrom, mailDomains, publicBase, siteUrl, continueSending, fileToInbox = async () => false } = deps;
   const { get, put, del, queryAll, putMany, deleteKeys, update } = db;
 
   const pk = (ws) => `MKT#${ws}`;
@@ -421,6 +426,21 @@ export function registerMarketingRoutes(route, deps) {
     return { ok: true };
   });
 
+  const submissionOut = (row) => ({ ...strip(row), id: row.SK.slice(`FSUB#${row.formId}#`.length) });
+  route('GET', '/workspaces/{ws}/marketing/forms/{id}/submissions', async (me, { ws, id }) => {
+    await access(me, ws);
+    if (!ID_RE.test(id)) throw new HttpError(404, 'Form not found.');
+    const rows = await prefix(pk(ws), `FSUB#${id}#`);
+    return { submissions: rows.map(submissionOut).sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt))).slice(0, 1000) };
+  });
+
+  route('DELETE', '/workspaces/{ws}/marketing/forms/{id}/submissions/{sid}', async (me, { ws, id, sid }) => {
+    await access(me, ws, 'editBoards');
+    if (!ID_RE.test(id) || !/^[0-9TZ:.-]{20,30}#[A-Za-z0-9_-]{1,24}$/.test(sid)) throw new HttpError(404, 'Message not found.');
+    await del(pk(ws), `FSUB#${id}#${sid}`);
+    return { ok: true };
+  });
+
   // ---------------------------------------------------------------- sending
 
   // Snapshots the audience into recipient rows and starts the background sender.
@@ -654,8 +674,8 @@ export function registerMarketingRoutes(route, deps) {
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f4fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#15172a;padding:24px 16px}
 main{width:100%;max-width:440px;background:#fff;border:1px solid #e4e5ef;border-top:4px solid ${color};border-radius:16px;padding:28px}
 h1{font-size:22px;line-height:1.3;margin:0 0 10px}p{line-height:1.6;margin:0 0 16px;color:#3b3f57}.brand{font-weight:700;font-size:14px;color:#5d6178;margin:0 0 14px}
-label{display:block;font-size:14px;font-weight:600;margin:0 0 14px}input{display:block;width:100%;margin-top:6px;font:inherit;font-weight:400;padding:11px 12px;border:1px solid #cfd1e0;border-radius:10px}
-input:focus{outline:2px solid ${color};outline-offset:1px;border-color:transparent}
+label{display:block;font-size:14px;font-weight:600;margin:0 0 14px}input,textarea{display:block;width:100%;margin-top:6px;font:inherit;font-weight:400;padding:11px 12px;border:1px solid #cfd1e0;border-radius:10px}
+input:focus,textarea:focus{outline:2px solid ${color};outline-offset:1px;border-color:transparent}
 button{width:100%;font:inherit;font-weight:600;color:#fff;background:${color};border:0;border-radius:10px;padding:12px 16px;cursor:pointer}
 .small{font-size:12px;color:#5d6178;margin:14px 0 0}.hp{position:absolute;left:-5000px}footer{margin-top:18px;font-size:12px;color:#8a8ea6;text-align:center}footer a{color:inherit}
 </style></head><body><div><main>${brand ? `<p class="brand">${escapeHtml(brand)}</p>` : ''}${bodyHtml}</main><footer>Powered by <a href="${siteUrl}">Lyrsoft</a></footer></div></body></html>`;
@@ -707,8 +727,12 @@ button{width:100%;font:inherit;font-weight:600;color:#fff;background:${color};bo
         : `<h1>${escapeHtml(form.title)}</h1>${form.description ? `<p>${escapeHtml(form.description).replace(/\n/g, '<br>')}</p>` : ''}
 ${error ? `<p role="alert" style="color:#c62828">${escapeHtml(error)}</p>` : ''}
 <form method="post" action="${escapeHtml(action)}">
-${form.askName ? `<label>Name<input name="name" autocomplete="name" maxlength="120" value="${escapeHtml(values.name || '')}"></label>` : ''}
+${form.askName ? `<label>Name<input name="name" autocomplete="name" maxlength="120"${form.kind === 'contact' ? ' required' : ''} value="${escapeHtml(values.name || '')}"></label>` : ''}
 <label>Email<input name="email" type="email" required autocomplete="email" maxlength="254" value="${escapeHtml(values.email || '')}"></label>
+${form.kind === 'contact' ? `<label>Phone <span style="font-weight:400;color:#8a8ea6">optional</span><input name="phone" type="tel" autocomplete="tel" maxlength="40" value="${escapeHtml(values.phone || '')}"></label>
+<label>Company <span style="font-weight:400;color:#8a8ea6">optional</span><input name="company" autocomplete="organization" maxlength="120" value="${escapeHtml(values.company || '')}"></label>
+<label>Message<textarea name="message" rows="5" required maxlength="5000">${escapeHtml(values.message || '')}</textarea></label>
+<label style="display:flex;gap:8px;align-items:center;font-weight:400"><input type="checkbox" name="subscribe" value="yes" style="width:auto;margin:0"> Email me product news (optional)</label>` : ''}
 <label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label>
 <button type="submit">${escapeHtml(form.buttonLabel)}</button>
 ${form.consent ? `<p class="small">${escapeHtml(form.consent)}</p>` : ''}
@@ -725,6 +749,7 @@ ${form.consent ? `<p class="small">${escapeHtml(form.consent)}</p>` : ''}
     if (!form) return reply(400, 'This signup form no longer exists.', { page: page({ title: 'Form not found', bodyHtml: '<h1>This signup form no longer exists</h1>' }) });
     const settings = await getSettings(ws);
     if (method === 'GET') return html(200, formPage(ws, form, settings));
+    if (form.kind === 'contact') return contactSubmit({ ws, form, formId, settings, body, ip, reply, wantsJson });
 
     let signup;
     try {
@@ -748,6 +773,41 @@ ${form.consent ? `<p class="small">${escapeHtml(form.consent)}</p>` : ''}
     if (!existing && (await prefix(pk(ws), 'SUB#', { ProjectionExpression: 'SK' })).length >= SUBSCRIBERS_MAX) return done();
     await put(subRow(ws, subscriber));
     await update({ Key: { PK: pk(ws), SK: `FORM#${formId}` }, UpdateExpression: 'ADD submissions :one', ExpressionAttributeValues: { ':one': 1 } });
+    return done();
+  }
+
+  // A message sent to a contact form: kept on the form, filed into its Lyrsoft Mail inbox, and the sender added
+  // to the audience only if they opted in.
+  async function contactSubmit({ ws, form, formId, settings, body, ip, reply, wantsJson }) {
+    let s;
+    try {
+      s = cleanContactSubmission(body);
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      return reply(400, error.message, { page: formPage(ws, form, settings, { error: error.message, values: body }) });
+    }
+    const thanks = form.successMessage;
+    const done = () => (form.redirectUrl && !wantsJson ? { statusCode: 303, headers: { location: form.redirectUrl } } : reply(200, thanks, { page: formPage(ws, form, settings, { message: thanks }) }));
+    if (!s) return done(); // bot
+    if ((await countUp(`mkt-sub#${ip}`, 'hour')) > SUBSCRIBES_PER_IP_PER_HOUR || (await countUp(`mkt-form#${formId}`, 'day')) > SUBSCRIBES_PER_FORM_PER_DAY) {
+      return reply(429, 'Too many messages from your network. Please try again later.', { page: formPage(ws, form, settings, { error: 'Too many messages right now. Please try again later.', values: body }) });
+    }
+    const at = now();
+    const mail = contactSubmissionEmail(form, s);
+    let filed = false;
+    if (form.inbox) {
+      filed = await fileToInbox(form.inbox, { from: { name: s.name, address: s.email }, subject: mail.subject, text: mail.text, createdAt: at })
+        .catch((error) => { console.error('contact form inbox', error); return false; });
+    }
+    await put({ PK: pk(ws), SK: `FSUB#${formId}#${at}#${newId()}`, formId, ...s, ip, filedTo: filed ? form.inbox : '', createdAt: at });
+    await update({ Key: { PK: pk(ws), SK: `FORM#${formId}` }, UpdateExpression: 'ADD submissions :one', ExpressionAttributeValues: { ':one': 1 } });
+    if (s.subscribe) {
+      const existing = await get(pk(ws), `SUB#${s.email}`);
+      const subscriber = existing
+        ? { ...strip(existing), name: existing.name || s.name, tags: cleanTags([...(existing.tags || []), ...form.tags]), status: 'subscribed', resubscribedAt: existing.status === 'subscribed' ? existing.resubscribedAt : at, updatedAt: at }
+        : { email: s.email, name: s.name, tags: form.tags, status: 'subscribed', source: 'form', formId, consentAt: at, consentIp: ip, createdAt: at, updatedAt: at };
+      if (existing || (await prefix(pk(ws), 'SUB#', { ProjectionExpression: 'SK' })).length < SUBSCRIBERS_MAX) await put(subRow(ws, subscriber));
+    }
     return done();
   }
 

@@ -562,6 +562,14 @@ Resources:
       Target: !Sub 'integrations/${LambdaIntegration}'
       AuthorizationType: NONE
 
+  ShowcaseRoute: # partners and portfolio on lyrsoft.com (showcase.mjs)
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /public/showcase'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: NONE
+
   LyrbotRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:

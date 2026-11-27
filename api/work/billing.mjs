@@ -12,7 +12,7 @@
 //   WS#<ws>        BILLORD#<id>      an order: plan, period, amountCents, status pending|paid|failed, paymentId
 //   BILLORD#<id>   META              { wsId } so a callback finds its workspace
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
-import { currentPlan, extendPaidThrough, PERIODS, paidPlan, PLANS, priceCents } from '../../lyrsoft/plans.js';
+import { currentPlan, extendPaidThrough, FEATURE_NAMES, FEATURE_PLAN, featureAccess, PERIODS, paidPlan, planById, PLANS, priceCents } from '../../lyrsoft/plans.js';
 import * as lyrpay from './lyrpay.mjs';
 import { ID_RE } from './model.mjs';
 
@@ -32,7 +32,7 @@ async function getKeys() {
   return keysCache;
 }
 
-export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now, newId, siteUrl }) {
+export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now, newId, siteUrl, superAdminEmail = '' }) {
   const { get, put, queryAll, update } = db;
 
   const orderOut = ({ PK, SK, ...o }) => o;
@@ -65,7 +65,7 @@ export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now
     const active = currentPlan(row);
     // Switching plans starts the new one today; renewing the same plan adds on.
     const from = active.active && active.plan === order.plan ? active.paidThrough : null;
-    await put({ PK: `WS#${order.wsId}`, SK: 'PLAN', plan: order.plan, period: order.period, paidThrough: extendPaidThrough(from, order.period), updatedAt: at, lastOrder: order.id });
+    await put({ ...(row || {}), PK: `WS#${order.wsId}`, SK: 'PLAN', plan: order.plan, period: order.period, paidThrough: extendPaidThrough(from, order.period), updatedAt: at, lastOrder: order.id });
     return true;
   }
 
@@ -79,6 +79,35 @@ export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now
     }
     return get(`WS#${order.wsId}`, `BILLORD#${order.id}`);
   }
+
+  // The workspace's plan and trial. The 14-day trial of paid tools starts the first time anyone looks at one.
+  // Lyrsoft staff and the super admin's own workspaces are never locked.
+  async function accessInfo(me, ws, workspace) {
+    let row = await get(`WS#${ws}`, 'PLAN');
+    if (!row?.trialStartedAt) {
+      const at = now();
+      await update({ Key: { PK: `WS#${ws}`, SK: 'PLAN' }, UpdateExpression: 'SET trialStartedAt = if_not_exists(trialStartedAt, :at)', ExpressionAttributeValues: { ':at': at } });
+      row = { ...(row || {}), trialStartedAt: row?.trialStartedAt || at };
+    }
+    const exempt = ['admin', 'superadmin'].includes(me.globalRole) || (superAdminEmail && workspace?.ownerEmail === superAdminEmail);
+    return { plan: currentPlan(row).plan, trialStartedAt: row.trialStartedAt, exempt: Boolean(exempt) };
+  }
+
+  // Changes to a paid tool after the trial need a plan that covers it (reading stays open).
+  async function requireFeature(me, ws, feature) {
+    if (!FEATURE_PLAN[feature]) return;
+    const { workspace } = await openWorkspace(me, ws);
+    const access = featureAccess(await accessInfo(me, ws, workspace), feature);
+    if (access.state === 'locked') {
+      throw new HttpError(402, `${FEATURE_NAMES[feature]}'s free trial has ended. Choose the ${planById(access.needs).name} plan or higher under Plan & billing to keep making changes.`);
+    }
+  }
+
+  route('GET', '/workspaces/{ws}/access', async (me, { ws }) => {
+    const { workspace, role } = await openWorkspace(me, ws);
+    const info = await accessInfo(me, ws, workspace);
+    return { plan: info.plan, exempt: info.exempt, canManage: ['owner', 'admin'].includes(role), features: Object.fromEntries(Object.keys(FEATURE_PLAN).map((f) => [f, featureAccess(info, f)])) };
+  });
 
   route('GET', '/workspaces/{ws}/billing', async (me, { ws }) => {
     const { role } = await openWorkspace(me, ws);
@@ -153,5 +182,5 @@ export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now
     return { statusCode: 200, body: 'ok' };
   }
 
-  return { publicCallback };
+  return { publicCallback, requireFeature };
 }

@@ -98,6 +98,8 @@ import { registerOpsRoutes } from './ops.mjs';
 import { registerSeoRoutes } from './seo.mjs';
 import { registerAdsRoutes } from './ads.mjs';
 import { registerBillingRoutes } from './billing.mjs';
+import { registerStartRoutes } from './start.mjs';
+import { registerShowcaseRoutes } from './showcase.mjs';
 import { createPush } from './push.mjs';
 import { registerMarketingRoutes } from './marketing.mjs';
 import { CONTACT_LIMIT_PER_HOUR, cleanContact, contactSubject, contactText, leadsBoard, leadValues } from './leads.mjs';
@@ -923,7 +925,20 @@ const ops = registerOpsRoutes(route, { db: { get, put, del, queryAll, putMany, d
 
 registerSeoRoutes(route, { db: { get, put, del, queryAll }, HttpError, openWorkspace, now, newId, countUse: (key, period) => countUse(key, period) });
 
-const billing = registerBillingRoutes(route, { db: { get, put, queryAll, update: (params) => ddb.send(new UpdateCommand({ TableName: TABLE, ...params })) }, HttpError, openWorkspace, now, newId, siteUrl: SITE_URL });
+registerStartRoutes(route, {
+  db: { get, put, queryAll },
+  HttpError, now, newId, createWorkspace, defaultBoard, cleanValues,
+  aiKeys: async () => {
+    const [geminiKey, anthropicKey] = await Promise.all([readKey('GEMINI_API_KEY', GEMINI_SECRET), readKey('ANTHROPIC_API_KEY', ANTHROPIC_SECRET)]);
+    return { geminiKey, anthropicKey };
+  },
+  countUse: (key, period) => countUse(key, period),
+  fileLead: (contact) => fileLead(contact),
+});
+
+const showcase = registerShowcaseRoutes(route, { db: { get, put, del, queryAll }, HttpError, now, newId, isStaff, countUse: (key, period) => countUse(key, period) });
+
+const billing = registerBillingRoutes(route, { db: { get, put, queryAll, update: (params) => ddb.send(new UpdateCommand({ TableName: TABLE, ...params })) }, HttpError, openWorkspace, now, newId, siteUrl: SITE_URL, superAdminEmail: SUPER_ADMIN_EMAIL.toLowerCase() });
 
 const adRevenue = registerAdsRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, openWorkspace, now, getAppSecret: () => getAppSecret() });
 
@@ -1041,6 +1056,12 @@ async function submitContact(event) {
     throw new HttpError(429, 'Too many messages from your network. Please try again in an hour.');
   }
 
+  await fileLead(contact);
+  return json(201, { ok: true });
+}
+
+// Files an enquiry on the Website leads board and in the support@lyrsoft.com inbox (contact form, AI project starts).
+async function fileLead(contact) {
   const { wsId, boardId } = await leadsLocation();
   const createdAt = now();
   const itemId = newId();
@@ -1071,7 +1092,6 @@ async function submitContact(event) {
     createdAt,
   });
   await mailStore.touchMailbox(mailbox.address, 'lastReceivedAt');
-  return json(201, { ok: true });
 }
 
 // ------------------------------------------------------------------ Lyrbot
@@ -1136,6 +1156,7 @@ export const handler = async (event) => {
   try {
     if (method === 'POST' && path === '/public/contact') return await submitContact(event);
     if (method === 'POST' && path === '/public/lyrbot') return await lyrbotChat(event);
+    if (method === 'GET' && path === '/public/showcase') return { ...json(200, await showcase.publicShowcase()), headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=120' } };
     if (method === 'POST' && path === '/public/lyrpay/callback') {
       const raw = event.isBase64Encoded ? Buffer.from(event.body || '', 'base64').toString('utf8') : event.body || '';
       return await billing.publicCallback(raw, event.headers?.['lyrpay-signature']);
@@ -1163,6 +1184,9 @@ export const handler = async (event) => {
       }
     }
     const me = await identify(event);
+    // Paid tools (lyrsoft/plans.js FEATURE_PLAN): after the free trial, changes need a plan; reading stays open.
+    const gated = method !== 'GET' && path.match(/^\/workspaces\/([A-Za-z0-9_-]{1,24})\/(marketing|hr|growth|finance|ops|seo|ads)(\/|$)/);
+    if (gated) await billing.requireFeature(me, gated[1], gated[2]);
     for (const { method: m, re, keys, fn } of routes) {
       const match = m === method && path.match(re);
       if (!match) continue;

@@ -8471,3 +8471,61 @@ body.cam-open {
   color: var(--ok);
   font-weight: 700;
 }
+
+/* Getting started, trial banner and showcase (start.js) */
+.trial-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--line));
+  border-radius: 14px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 10%, var(--surface)), var(--surface));
+  font-weight: 600;
+}
+.trial-banner.locked {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+}
+.start-form {
+  max-width: 720px;
+}
+.start-form label,
+.showcase-add label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+}
+.start-form textarea,
+.start-form select,
+.start-form input:not([type='checkbox']) {
+  width: 100%;
+}
+.start-platforms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.start-platforms legend {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.start-platforms label.check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-weight: 500;
+}
+.start-phases {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+}
+.start-phases ul {
+  margin: 6px 0 0;
+}

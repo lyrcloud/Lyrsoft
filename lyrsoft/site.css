@@ -232,3 +232,14 @@ img { max-width: 100%; }
   .app-icon { width: 96px; height: 96px; border-radius: 22px; }
 }
 .hero-copy, .hero-card { min-width: 0; } .hc-row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Clickable cards, showcase */
+a.card .go { display: inline-block; margin-top: 14px; font-weight: 700; color: var(--brand); }
+.tier { margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: var(--bg-alt); color: var(--muted); font-size: 11px; font-weight: 700; vertical-align: middle; }
+.section-lead { max-width: 720px; margin: -18px 0 28px; font-size: 17px; }
+.partners { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 48px; }
+.partner { display: grid; place-items: center; min-width: 150px; height: 72px; padding: 12px 20px; border-radius: 16px; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow); color: var(--ink); text-decoration: none; }
+.partner img { max-height: 44px; max-width: 150px; object-fit: contain; }
+.work-img { width: calc(100% + 48px); margin: -24px -24px 14px; height: 170px; object-fit: cover; border-radius: 18px 18px 0 0; display: block; }
+.work-meta { margin-top: 10px !important; font-size: 13px; font-weight: 600; }
+[hidden] { display: none !important; }

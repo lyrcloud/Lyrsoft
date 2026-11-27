@@ -69,3 +69,19 @@ export function currentPlan(row, now = new Date()) {
   }
   return { plan: 'free', period: null, paidThrough: row?.paidThrough || null, active: false, lapsed: Boolean(row?.plan && row.plan !== 'free') };
 }
+
+// Which plan each workspace tool needs. Tools not listed (boards, chat, contacts, meetings) are free.
+export const FEATURE_PLAN = { marketing: 'starter', hr: 'starter', growth: 'business', finance: 'business', ops: 'business', seo: 'business', ads: 'business' };
+export const FEATURE_NAMES = { marketing: 'Marketing', hr: 'HR & payroll', growth: 'Ads & budget', finance: 'Costs & analytics', ops: 'Performance & maintenance', seo: 'SEO', ads: 'Ad revenue' };
+export const TRIAL_DAYS = 14;
+const RANK = { free: 0, starter: 1, business: 2, enterprise: 3 };
+
+export const planCovers = (plan, feature) => !FEATURE_PLAN[feature] || (RANK[plan] ?? 0) >= RANK[FEATURE_PLAN[feature]];
+
+// What a workspace may do with a tool: 'open' (plan covers it, or exempt), 'trial' (in the free trial) or
+// 'locked' (trial over: the tool can be read but not changed until someone subscribes).
+export function featureAccess({ plan, trialStartedAt, exempt }, feature, now = new Date()) {
+  if (exempt || planCovers(plan, feature)) return { state: 'open' };
+  const ends = new Date(Date.parse(trialStartedAt || now.toISOString()) + TRIAL_DAYS * 864e5);
+  return ends > now ? { state: 'trial', trialEndsAt: ends.toISOString(), needs: FEATURE_PLAN[feature] } : { state: 'locked', trialEndsAt: ends.toISOString(), needs: FEATURE_PLAN[feature] };
+}

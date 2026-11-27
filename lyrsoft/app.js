@@ -11,6 +11,7 @@ import { createFinance } from './finance.js';
 import { createOps } from './ops.js';
 import { createSeo } from './seo.js';
 import { createBilling } from './billing.js';
+import { createStart } from './start.js';
 import { createAds } from './ads.js';
 import { createUI, searchButton, themeButton } from './ui.js';
 import { createMeetings } from './meet.js';
@@ -111,9 +112,11 @@ function parseRoute() {
   if (parts[0] === 'meetings') return { view: 'meetings', params };
   if (parts[0] === 'lyrchat') return { view: 'lyrchat', params };
   if (parts[0] === 'billing') return { view: 'billingPick', params };
+  if (parts[0] === 'start') return parts[1] === 'project' ? { view: 'startProject', params } : { view: 'start', tool: parts[1] || 'work', params };
+  if (parts[0] === 'showcase' && parts[1] === 'submit') return { view: 'showcaseSubmit', params };
   if (parts[0] === 'contacts') return { view: 'contacts', id: parts[1] || null, params };
   if (parts[0] === 'meet' && parts[1]) return { view: 'meet', meetingId: parts[1], params };
-  if (parts[0] === 'admin') return { view: 'admin', tab: ['updates', 'chats'].includes(parts[1]) ? parts[1] : 'users', params };
+  if (parts[0] === 'admin') return { view: 'admin', tab: ['updates', 'chats', 'showcase'].includes(parts[1]) ? parts[1] : 'users', params };
   if (parts[0] === 'mail') {
     if (parts[1] === 'settings') return { view: 'mailSettings', params };
     return { view: 'mail', mailbox: parts[1]?.toLowerCase() || null, params };
@@ -159,6 +162,7 @@ const finance = createFinance({ api, esc, toast, render: () => render(), go });
 const ops = createOps({ api, esc, toast, render: () => render(), go });
 const seo = createSeo({ api, esc, toast, render: () => render(), go });
 const billing = createBilling({ api, esc, toast, render: () => render(), formatDateTime });
+const start = createStart({ api, esc, toast, render: () => render(), getMe: () => state.me, reloadMe: async () => { state.me = await api('GET', '/me'); } });
 const ads = createAds({ api, esc, toast, render: () => render(), formatDateTime });
 const growth = createGrowth({ api, esc, toast, render: () => render(), go, formatDateTime });
 const hr = createHR({ api, esc, toast, render: () => render(), go, formatDateTime, getMe: () => state.me });
@@ -243,6 +247,7 @@ async function load() {
     await seo.load(route);
     await ads.load(route);
     await billing.load(route);
+    await start.load(route);
   } catch (error) {
     if (seq === loadSeq) state.error = error.message;
   }
@@ -334,7 +339,7 @@ function sidebarHtml() {
     </aside>`;
 }
 
-const CRUMBS = { billing: 'Plan & billing', billingPick: 'Plan & billing', ops: 'Performance & maintenance', ads: 'Ad revenue', seo: 'SEO', lyrchat: 'Lyr Chat', profile: 'My profile', admin: 'Admin console', chat: 'Messages', meetings: 'Meetings', meet: 'Meeting', contacts: 'Contacts', marketing: 'Marketing', hr: 'HR', growth: 'Ads & budget', finance: 'Costs & analytics' };
+const CRUMBS = { start: 'Getting started', startProject: 'Start a project', showcaseSubmit: 'Show your work', billing: 'Plan & billing', billingPick: 'Plan & billing', ops: 'Performance & maintenance', ads: 'Ad revenue', seo: 'SEO', lyrchat: 'Lyr Chat', profile: 'My profile', admin: 'Admin console', chat: 'Messages', meetings: 'Meetings', meet: 'Meeting', contacts: 'Contacts', marketing: 'Marketing', hr: 'HR', growth: 'Ads & budget', finance: 'Costs & analytics' };
 const crumb = () => (route.view.startsWith('mail') ? 'Mail' : CRUMBS[route.view] || state.ws?.workspace.name || 'Lyrsoft Work');
 
 function topbar() {
@@ -365,10 +370,12 @@ function render() {
   let content;
   if (state.error) {
     content = `<section class="panel empty"><h2>Something went wrong</h2><p>${esc(state.error)}</p><a class="btn primary" href="#/">Go to my workspaces</a></section>`;
-  } else if (!state.me || (route.ws && !state.ws) || (route.view === 'board' && !state.board) || (route.view.startsWith('mail') && !mail.ready(route)) || !account.ready(route) || !chat.ready(route) || !meetings.ready(route) || !contacts.ready(route) || !marketing.ready(route) || !hr.ready(route) || !growth.ready(route) || !finance.ready(route) || !ops.ready(route) || !seo.ready(route) || !ads.ready(route) || !billing.ready(route)) {
+  } else if (!state.me || (route.ws && !state.ws) || (route.view === 'board' && !state.board) || (route.view.startsWith('mail') && !mail.ready(route)) || !account.ready(route) || !chat.ready(route) || !meetings.ready(route) || !contacts.ready(route) || !marketing.ready(route) || !hr.ready(route) || !growth.ready(route) || !finance.ready(route) || !ops.ready(route) || !seo.ready(route) || !ads.ready(route) || !billing.ready(route) || !start.ready(route)) {
     content = '<p class="loading">Loading…</p>';
   } else {
-    content = route.view.startsWith('mail')
+    content = ['start', 'startProject', 'showcaseSubmit'].includes(route.view) || (route.view === 'admin' && route.tab === 'showcase')
+      ? start.view(route)
+      : route.view.startsWith('mail')
       ? mail.view(route)
       : isAccountView()
         ? account.view(route)
@@ -404,7 +411,7 @@ function render() {
     ${sidebar()}
     <div class="main">
       ${topbar()}
-      <main class="content${route.view === 'lyrchat' ? ' wide lyrchat-content' : ''}${['chat', 'contacts', 'marketing', 'hr', 'growth', 'finance', 'ops', 'ads', 'seo', 'billing', 'mail', 'mailSettings'].includes(route.view) ? ' wide' : ''}">${meetings.banner()}${content}</main>
+      <main class="content${route.view === 'lyrchat' ? ' wide lyrchat-content' : ''}${['chat', 'contacts', 'marketing', 'hr', 'growth', 'finance', 'ops', 'ads', 'seo', 'billing', 'mail', 'mailSettings'].includes(route.view) ? ' wide' : ''}">${meetings.banner()}${start.banner(route)}${content}</main>
     </div>
     ${route.params.get('item') && state.board ? drawer() : ''}`;
   app.classList.remove('sidebar-open');
@@ -1141,10 +1148,10 @@ const formActions = {
   },
 };
 
-Object.assign(clickActions, mail.clickActions, account.clickActions, chat.clickActions, meetings.clickActions, contacts.clickActions, marketing.clickActions, hr.clickActions, growth.clickActions, finance.clickActions, ops.clickActions, seo.clickActions, ads.clickActions, billing.clickActions, ui.clickActions);
+Object.assign(clickActions, mail.clickActions, account.clickActions, chat.clickActions, meetings.clickActions, contacts.clickActions, marketing.clickActions, hr.clickActions, growth.clickActions, finance.clickActions, ops.clickActions, seo.clickActions, ads.clickActions, billing.clickActions, start.clickActions, ui.clickActions);
 Object.assign(changeActions, account.changeActions, mail.changeActions, contacts.changeActions, marketing.changeActions, hr.changeActions, finance.changeActions);
 const inputActions = { ...account.inputActions, ...mail.inputActions, ...chat.inputActions, ...contacts.inputActions, ...marketing.inputActions, ...hr.inputActions, ...finance.inputActions };
-Object.assign(formActions, mail.formActions, account.formActions, chat.formActions, meetings.formActions, marketing.formActions, hr.formActions, growth.formActions, finance.formActions, ops.formActions, seo.formActions);
+Object.assign(formActions, mail.formActions, account.formActions, chat.formActions, meetings.formActions, marketing.formActions, hr.formActions, growth.formActions, finance.formActions, ops.formActions, seo.formActions, start.formActions);
 
 app.addEventListener('click', (event) => {
   const target = event.target.closest('[data-click]');

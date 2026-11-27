@@ -27,3 +27,14 @@ test('a workspace is on its paid plan until the paid-through date, then Free', (
   assert.equal(lapsed.plan, 'free');
   assert.equal(lapsed.lapsed, true);
 });
+
+test('paid tools: free trial for 14 days, then locked until a plan covers them', async () => {
+  const { featureAccess, planCovers } = await import('../../lyrsoft/plans.js');
+  const now = new Date('2026-11-27T00:00:00Z');
+  assert.equal(featureAccess({ plan: 'free', trialStartedAt: '2026-11-20T00:00:00Z' }, 'marketing', now).state, 'trial');
+  assert.equal(featureAccess({ plan: 'free', trialStartedAt: '2026-11-01T00:00:00Z' }, 'marketing', now).state, 'locked');
+  assert.equal(featureAccess({ plan: 'starter', trialStartedAt: '2026-11-01T00:00:00Z' }, 'marketing', now).state, 'open');
+  assert.equal(featureAccess({ plan: 'starter', trialStartedAt: '2026-11-01T00:00:00Z' }, 'seo', now).needs, 'business');
+  assert.equal(featureAccess({ plan: 'free', trialStartedAt: '2026-11-01T00:00:00Z', exempt: true }, 'seo', now).state, 'open');
+  assert.equal(planCovers('free', 'boards'), true);
+});

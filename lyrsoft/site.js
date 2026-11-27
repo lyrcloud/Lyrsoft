@@ -70,7 +70,8 @@ document.addEventListener('click', (event) => {
   const link = event.target.closest('[data-sign-in]');
   if (link && !(isLoggedIn() || event.metaKey || event.ctrlKey || event.shiftKey)) {
     event.preventDefault();
-    redirectToLogin(link.dataset.next || '/app/', 'google');
+    const href = link.getAttribute('href') || '';
+    redirectToLogin(link.dataset.next || (href.startsWith('/app/') ? href : '/app/'), 'google');
   }
   const plan = event.target.closest('[data-plan]');
   if (plan) {
@@ -128,3 +129,37 @@ news?.addEventListener('submit', async (event) => {
     button.disabled = false;
   }
 });
+
+// Partners and portfolio (managed in the app's admin console, GET /public/showcase); hidden until there are entries.
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const safeUrl = (value) => (/^https:\/\//i.test(value || '') ? escapeHtml(value) : '');
+async function drawShowcase() {
+  const section = document.getElementById('showcase');
+  if (!section) return;
+  try {
+    const response = await fetch(`${WORK_API_BASE}/public/showcase`);
+    if (!response.ok) return;
+    const { partners = [], portfolio = [] } = await response.json();
+    if (partners.length) {
+      document.getElementById('partners').innerHTML = partners.map((p) => {
+        const inner = p.imageUrl ? `<img src="${safeUrl(p.imageUrl)}" alt="${escapeHtml(p.title)}" loading="lazy" />` : `<b>${escapeHtml(p.title)}</b>`;
+        return safeUrl(p.url) ? `<a class="partner" href="${safeUrl(p.url)}" target="_blank" rel="noopener" title="${escapeHtml(p.description || p.title)}">${inner}</a>` : `<span class="partner">${inner}</span>`;
+      }).join('');
+      document.getElementById('partners-block').hidden = false;
+    }
+    if (portfolio.length) {
+      document.getElementById('portfolio').innerHTML = portfolio.map((w) => `
+        <${safeUrl(w.url) ? `a href="${safeUrl(w.url)}" target="_blank" rel="noopener"` : 'div'} class="card work">
+          ${w.imageUrl ? `<img class="work-img" src="${safeUrl(w.imageUrl)}" alt="" loading="lazy" />` : ''}
+          <h3>${escapeHtml(w.title)}</h3>
+          <p>${escapeHtml(w.description)}</p>
+          <p class="work-meta">${w.builtBy === 'lyrsoft' ? 'Built by Lyrsoft' : 'Built by our client'}${w.client ? ` · ${escapeHtml(w.client)}` : ''}${(w.platforms || []).length ? ` · on ${w.platforms.map(escapeHtml).join(', ')}` : ''}</p>
+        </${safeUrl(w.url) ? 'a' : 'div'}>`).join('');
+      document.getElementById('portfolio-block').hidden = false;
+    }
+    if (partners.length || portfolio.length) section.hidden = false;
+  } catch {
+    // The showcase is extra; the page works without it.
+  }
+}
+drawShowcase();

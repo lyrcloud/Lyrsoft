@@ -130,6 +130,7 @@ export function createAccount({ api, esc, toast, render, go, initial, formatDate
         <a href="#/admin"${route.tab === 'users' ? ' aria-current="page"' : ''}>👥 Users</a>
         <a href="#/admin/updates"${route.tab === 'updates' ? ' aria-current="page"' : ''}>✉ Update emails</a>
         ${isSuper() ? `<a href="#/admin/chats"${route.tab === 'chats' ? ' aria-current="page"' : ''}>💬 Chats &amp; calls</a>` : ''}
+        <a href="#/admin/showcase">🏆 Showcase</a>
       </div>`;
   }
 

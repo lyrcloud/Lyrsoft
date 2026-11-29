@@ -8,6 +8,8 @@ import {
   cleanEmailList,
   cleanMailboxAddress,
   encodeHeaderValue,
+  forwardContent,
+  forwardSubject,
   messageIds,
   quoteReply,
   replySubject,
@@ -149,4 +151,30 @@ test('workspaces linked to a domain share its support inbox', async () => {
   assert.equal(canUseMailbox(me, boxes[1], linked), false, 'only the shared inbox, not every address on the domain');
   assert.equal(linkedAddresses(links, ['ws9'], boxes).size, 0);
   assert.deepEqual(suggestMailLinks([{ id: 'a', name: 'Lyrtrip' }, { id: 'b', name: 'Lyr Shop' }, { id: 'c', name: 'Other' }], ['lyrtrip.com', 'lyrshop.com']), { 'lyrtrip.com': ['a'], 'lyrshop.com': ['b'] });
+});
+
+test('forwards keep the original message and its attachments', async () => {
+  assert.equal(forwardSubject('Invoice'), 'Fwd: Invoice');
+  assert.equal(forwardSubject('Fwd: Invoice'), 'Fwd: Invoice');
+  assert.equal(forwardSubject('FW: Invoice'), 'FW: Invoice');
+  const original = { from: { name: 'Ann', address: 'ann@x.com' }, to: ['support@lyrsoft.com'], cc: [], subject: 'Invoice', text: 'See attached.', createdAt: '2026-11-01T10:00:00Z' };
+  const plain = forwardContent('FYI', original);
+  assert.match(plain.text, /^FYI\n\n---------- Forwarded message ---------\nFrom: Ann <ann@x.com>/);
+  assert.match(plain.text, /See attached\.$/);
+  assert.equal(plain.html, null);
+  const rich = forwardContent('<b>', original, '<html><body><p>Hi</p></body></html>');
+  assert.match(rich.html, /&lt;b&gt;/);
+  assert.match(rich.html, /<div><p>Hi<\/p><\/div>/);
+  assert.equal(forwardContent('', original).text.startsWith('----------'), true);
+
+  const raw = buildRawEmail({
+    from: { address: 'support@lyrsoft.com' }, to: ['bob@y.com'], subject: 'Fwd: Invoice', text: plain.text,
+    attachments: [{ filename: 'bill.pdf', contentType: 'application/pdf', content: Buffer.from('%PDF-1') }],
+  });
+  const parsed = await PostalMime.parse(raw);
+  assert.equal(parsed.subject, 'Fwd: Invoice');
+  assert.match(parsed.text, /Forwarded message/);
+  assert.equal(parsed.attachments.length, 1);
+  assert.equal(parsed.attachments[0].filename, 'bill.pdf');
+  assert.equal(Buffer.from(parsed.attachments[0].content).toString(), '%PDF-1');
 });

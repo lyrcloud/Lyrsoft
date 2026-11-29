@@ -307,6 +307,7 @@ export function createMail({ api, esc, toast, render, go, withParams, initial, f
             <div class="muted small">To ${message.to.map(esc).join(', ')}${message.cc.length ? ` · Cc ${message.cc.map(esc).join(', ')}` : ''}</div>
           </div>
           <time class="muted small">${formatDateTime(message.createdAt)}</time>
+          <button class="btn small ghost message-forward" data-click="mail-forward" data-id="${esc(message.id)}" title="Forward this message">↪ Forward</button>
         </header>
         ${warn?.length ? `<p class="warning">⚠ This message failed ${warn.map((k) => k.toUpperCase()).join(' and ')} checks. The sender may not be who they claim.</p>` : ''}
         ${message.html ? htmlBody(message) : `<div class="message-text">${esc(message.text)}</div>`}
@@ -690,6 +691,33 @@ export function createMail({ api, esc, toast, render, go, withParams, initial, f
         await refreshList(route);
         go(`#/mail/${encodeURIComponent(route.mailbox)}?thread=${encodeURIComponent(thread.id)}`);
         toast('Sent');
+      } catch (error) {
+        toast(error.message);
+      }
+    },
+    'mail-forward': async (target) => {
+      const route = currentRoute.value;
+      const message = mail.convo?.messages?.find((m) => m.id === target.dataset.id);
+      if (!message) return;
+      const files = message.attachments || [];
+      const values = await formDialog(`Forward: ${message.subject || '(no subject)'}`, `
+        <label>To<input name="to" required placeholder="name@example.com, …" /></label>
+        <label>Cc<input name="cc" placeholder="Optional" /></label>
+        <label>Message<textarea name="text" rows="5" placeholder="Add a note (optional)"></textarea></label>
+        ${files.length ? `<label class="check"><input type="checkbox" name="attachments" checked /> Include ${files.length === 1 ? 'the attachment' : `${files.length} attachments`} (${files.map((a) => esc(a.filename)).join(', ')})</label>` : ''}
+        <p class="muted small">The original message from ${esc(message.from?.address || '')} goes below your note${box(route.mailbox)?.signature ? ', with your signature' : ''}.</p>`, 'Forward');
+      if (!values) return;
+      try {
+        const { thread } = await api('POST', `${threadPath()}/forward`, {
+          messageId: message.id,
+          to: values.to,
+          cc: values.cc,
+          text: values.text,
+          attachments: files.length ? values._checked.includes('attachments') : false,
+        });
+        await refreshList(route);
+        go(`#/mail/${encodeURIComponent(route.mailbox)}?thread=${encodeURIComponent(thread.id)}`);
+        toast('Forwarded');
       } catch (error) {
         toast(error.message);
       }

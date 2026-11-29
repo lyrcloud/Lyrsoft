@@ -12,6 +12,8 @@
 //   POST   /mail/mailboxes/{address}/threads/bulk            { ids, action } act on up to 100 conversations
 //   POST   /mail/mailboxes/{address}/empty                   { folder: trash|spam } delete the folder for good
 //   POST   /mail/mailboxes/{address}/threads/{thread}/reply  reply
+//   POST   .../threads/{thread}/forward                      { messageId, to, cc, text, attachments } forward one
+//                                                            message as a new conversation
 //   GET    .../threads/{thread}/messages/{msg}/attachments/{n}  short-lived download link
 //   GET    /mail/links                                       workspaces linked to each domain (super admin)
 //   PUT    /mail/links/{domain}                              { workspaces: [wsId] } link workspaces to a domain;
@@ -27,6 +29,9 @@ import {
   cleanMailLinks,
   cleanMailboxAddress,
   cleanMailboxProfile,
+  forwardContent,
+  forwardSubject,
+  safeFilename,
   isMailStaff,
   linkedAddresses,
   mailDomains,
@@ -137,7 +142,10 @@ export function registerMailRoutes(route, { store, s3, ses, bucket, HttpError, l
     return { sandbox: account ? !account.ProductionAccessEnabled : null, domains: identities };
   }
 
-  async function send(me, mailbox, { to, cc, subject, text, inReplyTo, references, threadId }) {
+  // `html`: optional HTML body. `signed`: the text already has the signature in it.
+  // `attachments`: [{ filename, contentType, content: Buffer }]; each is also stored with the message.
+  async function send(me, mailbox, { to, cc, subject, text, html = null, inReplyTo, references, threadId, attachments = [], signed = false }) {
+    const body = signed ? String(text) : withSignature(text, mailbox.signature);
     if (!to.length) throw bad('Add at least one recipient.');
     if (!String(text || '').trim()) throw bad('Write a message first.');
     const raw = buildRawEmail({
@@ -145,9 +153,11 @@ export function registerMailRoutes(route, { store, s3, ses, bucket, HttpError, l
       to,
       cc,
       subject,
-      text: withSignature(text, mailbox.signature),
+      text: body,
+      html,
       inReplyTo,
       references,
+      attachments,
     });
     let sent;
     try {
@@ -166,6 +176,13 @@ export function registerMailRoutes(route, { store, s3, ses, bucket, HttpError, l
     const id = newId();
     const rawKey = `outbound/${id}.eml`;
     await store.putObject(rawKey, raw, 'message/rfc822');
+    // Own copies, so deleting this conversation never removes another one's files.
+    const stored = [];
+    for (const [n, a] of attachments.entries()) {
+      const key = `attachments/${id}/${n}/${safeFilename(a.filename)}`;
+      await store.putObject(key, a.content, a.contentType || 'application/octet-stream');
+      stored.push({ filename: a.filename, contentType: a.contentType || 'application/octet-stream', size: a.content.length, key });
+    }
     const { thread } = await store.saveMessage(
       mailbox.address,
       {
@@ -175,11 +192,12 @@ export function registerMailRoutes(route, { store, s3, ses, bucket, HttpError, l
         to,
         cc,
         subject,
-        text: withSignature(text, mailbox.signature),
-        html: null,
+        text: body,
+        html,
         // SES replaces our Message-ID with its own; replies reference that one.
         headerMessageId: `<${sent.MessageId}@email.amazonses.com>`,
         rawKey,
+        attachments: stored,
         sentBy: me.email,
       },
       threadId ? { threadId } : {},
@@ -374,6 +392,29 @@ export function registerMailRoutes(route, { store, s3, ses, bucket, HttpError, l
       threadId,
     });
     return [201, { thread: threadOut(updated) }];
+  });
+
+  route('POST', '/mail/mailboxes/{address}/threads/{thread}/forward', async (me, { address, thread: threadId }, body) => {
+    const { mailbox } = await openThread(me, address, threadId);
+    const original = (await store.listMessages(threadId)).find((m) => m.id === body.messageId);
+    if (!original) throw new HttpError(404, 'Message not found.');
+    const to = clean(() => cleanEmailList(body.to, { label: 'recipient', max: 20 }));
+    const cc = clean(() => cleanEmailList(body.cc, { label: 'recipient', max: 20 }));
+    const html = original.htmlKey ? (await store.readObject(original.htmlKey)).toString('utf8') : null;
+    const note = String(body.text || '').slice(0, 100_000).trim();
+    const content = forwardContent(mailbox.signature ? withSignature(note, mailbox.signature) : note, original, html);
+    const attachments = [];
+    if (body.attachments !== false) {
+      let total = 0;
+      for (const a of original.attachments || []) {
+        total += a.size || 0;
+        // SES takes up to 40 MB per raw message, and base64 grows files by a third.
+        if (total > 25 * 1024 * 1024) throw bad('The attachments are too big to forward together (25 MB at most). Forward without them.');
+        attachments.push({ filename: a.filename, contentType: a.contentType, content: await store.readObject(a.key) });
+      }
+    }
+    const thread = await send(me, mailbox, { to, cc, subject: forwardSubject(original.subject), text: content.text, html: content.html, attachments, signed: true });
+    return [201, { thread: threadOut(thread) }];
   });
 
   route('GET', '/mail/mailboxes/{address}/threads/{thread}/messages/{msg}/attachments/{n}', async (me, { address, thread: threadId, msg, n }) => {

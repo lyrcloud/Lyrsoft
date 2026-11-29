@@ -1313,7 +1313,7 @@ a.ws-card:hover {
 
 .message header {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 10px;
   align-items: start;
   margin-bottom: 12px;
@@ -8587,5 +8587,18 @@ body.cam-open {
   }
   .sidebar {
     width: 300px;
+  }
+}
+
+.message-forward {
+  margin-top: -4px;
+}
+@media (max-width: 600px) {
+  .message header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .message-forward {
+    grid-column: 2 / -1;
+    justify-self: start;
   }
 }

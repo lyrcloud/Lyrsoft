@@ -153,6 +153,31 @@ export function messageIds(value) {
 export const baseSubject = (subject) => String(subject || '').replace(/^\s*((re|fw|fwd|aw|sv)\s*(\[\d+\])?\s*:\s*)+/i, '').trim();
 export const replySubject = (subject) => (/^\s*re\s*:/i.test(subject || '') ? subject : `Re: ${baseSubject(subject) || '(no subject)'}`);
 
+export const forwardSubject = (subject) => (/^\s*(fwd?|fw)\s*:/i.test(subject || '') ? subject : `Fwd: ${baseSubject(subject) || '(no subject)'}`);
+
+// The "Forwarded message" block under a forward, Gmail style: the note, then the original's
+// headers and body. `html` is the original's HTML (or null); its <body> is placed under the note.
+export function forwardContent(note, original, html = null) {
+  const who = (p) => (p?.name ? `${p.name} <${p.address}>` : p?.address || '');
+  const head = [
+    '---------- Forwarded message ---------',
+    `From: ${who(original.from)}`,
+    `Date: ${new Date(original.createdAt).toUTCString()}`,
+    `Subject: ${original.subject || ''}`,
+    `To: ${(original.to || []).join(', ')}`,
+    ...(original.cc?.length ? [`Cc: ${original.cc.join(', ')}`] : []),
+  ];
+  const text = `${String(note || '').trim()}\n\n${head.join('\n')}\n\n${original.text || ''}`.replace(/^\n+/, '');
+  if (!html) return { text, html: null };
+  const body = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html;
+  const noteHtml = escapeHtml(String(note || '').trim()).replace(/\r?\n/g, '<br>\n');
+  const headHtml = head.map((line, n) => (n ? escapeHtml(line) : `<b>${escapeHtml(line)}</b>`)).join('<br>\n');
+  return {
+    text,
+    html: `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#1f2433">${noteHtml ? `<div>${noteHtml}</div><br>` : ''}<div style="color:#555">${headHtml}</div><br><div>${body}</div></body></html>`,
+  };
+}
+
 export function snippet(text, length = 160) {
   const flat = String(text || '').replace(/\s+/g, ' ').trim();
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
@@ -207,8 +232,10 @@ export function formatAddress({ name, address }) {
 const base64Lines = (text) => Buffer.from(text, 'utf8').toString('base64').replace(/.{1,76}/g, '$&\r\n');
 
 // `headers`: extra [name, value] pairs, e.g. List-Unsubscribe on update emails.
-export function buildRawEmail({ from, to, cc = [], subject, text, html, inReplyTo, references = [], date = new Date(), headers: extra = [] }) {
+// `attachments`: [{ filename, contentType, content: Buffer }] sent as multipart/mixed parts.
+export function buildRawEmail({ from, to, cc = [], subject, text, html, inReplyTo, references = [], date = new Date(), headers: extra = [], attachments = [] }) {
   const boundary = `lyr-${randomBytes(12).toString('hex')}`;
+  const mixed = `lyr-${randomBytes(12).toString('hex')}`;
   const headers = [
     ['From', formatAddress(from)],
     ['To', to.join(', ')],
@@ -219,11 +246,13 @@ export function buildRawEmail({ from, to, cc = [], subject, text, html, inReplyT
     ...(references.length ? [['References', references.join(' ')]] : []),
     ...extra,
     ['MIME-Version', '1.0'],
-    ['Content-Type', `multipart/alternative; boundary="${boundary}"`],
+    ['Content-Type', attachments.length ? `multipart/mixed; boundary="${mixed}"` : `multipart/alternative; boundary="${boundary}"`],
   ];
+  const quotedName = (name) => encodeHeaderValue(String(name || 'attachment').replace(/["\\]/g, '_'));
   return [
     ...headers.map(([key, value]) => `${key}: ${value}`),
     '',
+    ...(attachments.length ? [`--${mixed}`, `Content-Type: multipart/alternative; boundary="${boundary}"`, ''] : []),
     `--${boundary}`,
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
@@ -235,6 +264,15 @@ export function buildRawEmail({ from, to, cc = [], subject, text, html, inReplyT
     '',
     base64Lines(html ?? textToHtml(text)),
     `--${boundary}--`,
+    ...attachments.flatMap((a) => [
+      `--${mixed}`,
+      `Content-Type: ${String(a.contentType || 'application/octet-stream').replace(/[\r\n;"]/g, '')}; name="${quotedName(a.filename)}"`,
+      `Content-Disposition: attachment; filename="${quotedName(a.filename)}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      a.content.toString('base64').replace(/.{1,76}/g, '$&\r\n'),
+    ]),
+    ...(attachments.length ? [`--${mixed}--`] : []),
     '',
   ].join('\r\n');
 }

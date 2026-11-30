@@ -199,3 +199,67 @@ test('push: phone apps get FCM, browsers Web Push; gone app tokens are removed',
   assert.equal([...rows.keys()].length, 1);
   assert.equal(await push.nativeReady(), true);
 });
+
+// ------------------------------------------------------------------ groups, pins, polls, prefs
+import {
+  canAddToGroup, canEditGroupInfo, canSendInGroup, cleanPoll, cleanPrefs, cleanSettings, groupAdmins, isGroupAdmin, isMuted,
+  pollOut, setAdmin, togglePin, votePoll, withoutMember,
+} from './lyrchat-model.mjs';
+
+test('group admins: maker by default, handover when the last admin leaves', () => {
+  const g = { type: 'group', members: ['a@x.com', 'b@x.com', 'c@x.com'], createdBy: 'a@x.com' };
+  assert.deepEqual(groupAdmins(g), ['a@x.com']);
+  assert.equal(isGroupAdmin(g, 'b@x.com', 'user'), false);
+  assert.equal(isGroupAdmin(g, 'b@x.com', 'superadmin'), true);
+  const left = withoutMember(g, 'a@x.com');
+  assert.deepEqual(left.members, ['b@x.com', 'c@x.com']);
+  assert.deepEqual(left.admins, ['b@x.com']);
+  const two = setAdmin(left, 'c@x.com', true);
+  assert.deepEqual(two.admins.sort(), ['b@x.com', 'c@x.com']);
+  assert.deepEqual(setAdmin(two, 'b@x.com', false).admins, ['c@x.com']);
+  assert.throws(() => setAdmin(left, 'b@x.com', false), /at least one admin/);
+  assert.throws(() => setAdmin(left, 'z@x.com', true), /aren’t in/);
+});
+
+test('group settings: admins-only messages, locked info, who adds people', () => {
+  const g = { type: 'group', members: ['a@x.com', 'b@x.com'], admins: ['a@x.com'], settings: cleanSettings({ adminsOnly: true, lockInfo: true, membersAdd: false }) };
+  assert.equal(canSendInGroup(g, 'b@x.com', 'user'), false);
+  assert.equal(canSendInGroup(g, 'a@x.com', 'user'), true);
+  assert.equal(canEditGroupInfo(g, 'b@x.com', 'user'), false);
+  assert.equal(canAddToGroup(g, 'b@x.com', 'user'), false);
+  assert.equal(canAddToGroup({ ...g, settings: {} }, 'b@x.com', 'user'), true);
+  assert.equal(canSendInGroup({ type: 'dm' }, 'b@x.com', 'user'), true);
+});
+
+test('pins keep the newest three', () => {
+  let pins = [];
+  for (const id of ['m1', 'm2', 'm3', 'm4']) pins = togglePin(pins, { id, createdAt: '2026-11-30T00:00:00.000Z', authorEmail: 'a@x.com', body: `hello ${id}` }, true);
+  assert.deepEqual(pins.map((p) => p.id), ['m4', 'm3', 'm2']);
+  assert.deepEqual(togglePin(pins, { id: 'm3' }, false).map((p) => p.id), ['m4', 'm2']);
+});
+
+test('polls: clean, vote, change vote, totals', () => {
+  assert.throws(() => cleanPoll({ question: 'Lunch?', options: ['Pizza', 'pizza'] }), /two different/);
+  let poll = cleanPoll({ question: ' Lunch? ', options: ['Pizza', 'Rice', ''] });
+  assert.deepEqual(poll.options, ['Pizza', 'Rice']);
+  poll = votePoll(poll, 'a@x.com', [0]);
+  poll = votePoll(poll, 'b@x.com', [1]);
+  poll = votePoll(poll, 'a@x.com', [1]);
+  assert.throws(() => votePoll(poll, 'a@x.com', [0, 1]), /Pick one/);
+  const out = pollOut(poll, 'a@x.com');
+  assert.equal(out.total, 2);
+  assert.deepEqual(out.options.map((o) => o.count), [0, 2]);
+  assert.equal(out.options[1].mine, true);
+  assert.equal(pollOut(votePoll(poll, 'a@x.com', []), 'a@x.com').total, 1);
+});
+
+test('chat prefs: mute for a while, archive, pin', () => {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const p = cleanPrefs({ muted: '8h', pinned: true }, {}, now);
+  assert.equal(p.muted, '2026-11-30T08:00:00.000Z');
+  assert.equal(isMuted(p, now + 3600_000), true);
+  assert.equal(isMuted(p, now + 9 * 3600_000), false);
+  assert.equal(isMuted(cleanPrefs({ muted: 'always' }), now), true);
+  assert.deepEqual(cleanPrefs({ archived: true }, p, now), { ...p, archived: true });
+  assert.throws(() => cleanPrefs({ muted: 'forever-ish' }), /Mute/);
+});

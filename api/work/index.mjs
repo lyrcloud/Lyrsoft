@@ -32,6 +32,8 @@
 //
 // Public routes: POST /public/contact, the lyrsoft.com contact form (each enquiry becomes an
 // item on the "Website leads" board and a conversation in the support@lyrsoft.com Lyrsoft Mail inbox),
+// GET /public/drive/<token> (a Lyr Drive file's public link), POST /public/hook/<token> (a Connection's
+// incoming URL: Slack, Teams, Google Chat or any app posting into Lyr Chat or Lyr Notes),
 // POST /public/lyrbot, the site's help assistant (lyrbot.mjs), POST /public/lyrpay/callback (plans paid with
 // Lyrpay, billing.mjs), POST /public/call ("Decline" on a
 // Lyr Chat call notification, signed per call and person), and GET|POST /public/unsubscribe,
@@ -91,6 +93,8 @@ import { registerMailRoutes } from '../mail/routes.mjs';
 import { createMailStore } from '../mail/store.mjs';
 import { channelId, registerCollabRoutes } from './collab.mjs';
 import { registerContactRoutes } from './contacts.mjs';
+import { registerDriveRoutes } from './drive.mjs';
+import { registerConnectRoutes } from './connect.mjs';
 import { registerHrRoutes } from './hr.mjs';
 import { registerGrowthRoutes } from './growth.mjs';
 import { registerFinanceRoutes } from './finance.mjs';
@@ -919,6 +923,21 @@ const collab = registerCollabRoutes(route, {
 
 registerContactRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, now, newId });
 
+// Lyr Drive and Lyr Notes (drive.mjs), and Connections to Slack, Teams, Discord and Google Chat (connect.mjs).
+const drive = registerDriveRoutes(route, { db: { get, put, del, queryAll }, HttpError, s3, bucket: MAIL_BUCKET, now, newId, collab, siteUrl: SITE_URL, sendEmail: MAIL_FROM ? (to, email) => sendAccountEmail(to, email) : null });
+const connections = registerConnectRoutes(route, {
+  db: { get, put, del, queryAll },
+  HttpError,
+  now,
+  newId,
+  collab,
+  drive,
+  siteUrl: SITE_URL,
+  publicBase: SITE_URL,
+  countUse: (key, period) => countUse(key, period),
+  profileByEmail: async (email) => (await listProfiles()).find((p) => p.email === email && !p.disabled) || null,
+});
+
 registerFinanceRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, openWorkspace, now, newId });
 
 const ops = registerOpsRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, openWorkspace, now, newId, sendEmail: MAIL_FROM ? (to, email) => sendAccountEmail(to, email) : null, siteUrl: SITE_URL });
@@ -1166,6 +1185,12 @@ export const handler = async (event) => {
       const body = parseBody(event);
       if (!body) throw new HttpError(400, 'Invalid JSON body.');
       return json(200, await hr.publicPunch(body, event.headers || {}));
+    }
+    if (method === 'GET' && path.startsWith('/public/drive/')) return await drive.publicFile(path.slice('/public/drive/'.length));
+    if (method === 'POST' && path.startsWith('/public/hook/')) {
+      const body = parseBody(event);
+      if (body === null) throw new HttpError(400, 'Send JSON or a form.');
+      return json(200, await connections.publicHook(path.slice('/public/hook/'.length), body));
     }
     if (method === 'POST' && path === '/public/call') {
       const body = parseBody(event);

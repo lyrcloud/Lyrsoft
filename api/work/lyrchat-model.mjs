@@ -261,3 +261,132 @@ export function fcmMessage(token, p, { ttl = 3600, urgency = 'normal' } = {}) {
     : { headers: { 'apns-priority': '5', 'apns-push-type': 'background' }, payload: { aps: { 'content-available': 1 } } };
   return { message };
 }
+
+// ------------------------------------------------------------------ groups: admins, settings, invite links
+//
+// A group's META carries admins (emails), description and settings:
+//   { adminsOnly: only admins send messages, lockInfo: only admins change the name, description and
+//     pinned messages, membersAdd: members (not only admins) may add people (on by default) }.
+// The person who made a group is its first admin. Groups made before admins existed treat their maker
+// as admin; when the last admin leaves, the longest-standing member takes over (as WhatsApp does).
+
+export const GROUP_DESCRIPTION_MAX = 1000;
+export const PINS_MAX = 3;
+export const FORWARD_TARGETS_MAX = 5;
+
+export function groupAdmins(meta) {
+  const members = meta?.members || [];
+  const listed = (meta?.admins || (meta?.createdBy ? [meta.createdBy] : [])).filter((e) => members.includes(e));
+  return listed.length || !members.length ? listed : [members[0]];
+}
+
+export const isGroupAdmin = (meta, email, role) => role === 'superadmin' || groupAdmins(meta).includes(email);
+export const groupSettings = (meta) => ({ adminsOnly: Boolean(meta?.settings?.adminsOnly), lockInfo: Boolean(meta?.settings?.lockInfo), membersAdd: meta?.settings?.membersAdd !== false });
+export const canSendInGroup = (meta, email, role) => meta?.type !== 'group' || !groupSettings(meta).adminsOnly || isGroupAdmin(meta, email, role);
+export const canEditGroupInfo = (meta, email, role) => meta?.type !== 'group' || !groupSettings(meta).lockInfo || isGroupAdmin(meta, email, role);
+export const canAddToGroup = (meta, email, role) => groupSettings(meta).membersAdd || isGroupAdmin(meta, email, role);
+
+export function cleanSettings(value, current = {}) {
+  const out = { ...groupSettings({ settings: current }) };
+  for (const k of ['adminsOnly', 'lockInfo', 'membersAdd']) if (value && k in value) out[k] = Boolean(value[k]);
+  return out;
+}
+
+export function cleanDescription(value) {
+  const text = String(value ?? '').replace(/\r\n/g, '\n').trim();
+  if (text.length > GROUP_DESCRIPTION_MAX) throw new Error(`Keep the description under ${GROUP_DESCRIPTION_MAX} characters.`);
+  return text;
+}
+
+// The group after someone leaves or is removed: admins hand over if none are left.
+export function withoutMember(meta, email) {
+  const members = meta.members.filter((e) => e !== email);
+  let admins = groupAdmins(meta).filter((e) => e !== email);
+  if (!admins.length && members.length) admins = [members[0]];
+  return { ...meta, members, admins };
+}
+
+export function setAdmin(meta, email, on) {
+  if (!meta.members.includes(email)) throw new Error('They aren’t in this group.');
+  const admins = new Set(groupAdmins(meta));
+  if (on) admins.add(email);
+  else {
+    admins.delete(email);
+    if (!admins.size) throw new Error('A group needs at least one admin. Make someone else admin first.');
+  }
+  return { ...meta, admins: [...admins] };
+}
+
+export const INVITE_CODE_RE = /^[A-Za-z0-9_-]{22}$/;
+
+// ------------------------------------------------------------------ pinned messages
+
+export function togglePin(pins, message, on) {
+  const list = (pins || []).filter((p) => p.id !== message.id);
+  if (!on) return list;
+  return [{ id: message.id, at: message.createdAt, authorEmail: message.authorEmail, snippet: String(message.body || (message.poll ? `📊 ${message.poll.question}` : message.attachments?.length ? `📎 ${message.attachments[0].name}` : '')).replace(/\s+/g, ' ').slice(0, 120) }, ...list].slice(0, PINS_MAX);
+}
+
+// ------------------------------------------------------------------ polls
+
+export const POLL_OPTIONS_MAX = 12;
+
+export function cleanPoll(value) {
+  const question = String(value?.question || '').replace(/\s+/g, ' ').trim();
+  if (!question) throw new Error('Ask a question.');
+  if (question.length > 300) throw new Error('Keep the question under 300 characters.');
+  const seen = new Set();
+  const options = (Array.isArray(value?.options) ? value.options : [])
+    .map((o) => String(o || '').replace(/\s+/g, ' ').trim().slice(0, 100))
+    .filter((o) => o && !seen.has(o.toLowerCase()) && seen.add(o.toLowerCase()));
+  if (options.length < 2) throw new Error('Give at least two different options.');
+  if (options.length > POLL_OPTIONS_MAX) throw new Error(`A poll can have up to ${POLL_OPTIONS_MAX} options.`);
+  return { question, options, multiple: Boolean(value?.multiple), votes: {} };
+}
+
+// votes: { email: [optionIndex] }. Picking replaces your choice (or toggles, in a multiple-answer poll).
+export function votePoll(poll, email, choices) {
+  const picked = [...new Set((Array.isArray(choices) ? choices : [choices]).map(Number))].filter((i) => Number.isInteger(i) && i >= 0 && i < poll.options.length);
+  if (!poll.multiple && picked.length > 1) throw new Error('Pick one option.');
+  const votes = { ...(poll.votes || {}) };
+  if (picked.length) votes[email] = picked;
+  else delete votes[email];
+  return { ...poll, votes };
+}
+
+export function pollOut(poll, me, nameOf = (e) => e) {
+  const votes = poll.votes || {};
+  const voters = Object.keys(votes);
+  return {
+    question: poll.question,
+    multiple: Boolean(poll.multiple),
+    total: voters.length,
+    options: poll.options.map((text, i) => {
+      const who = voters.filter((e) => votes[e].includes(i));
+      return { text, count: who.length, mine: who.includes(me), voters: who.slice(0, 20).map(nameOf) };
+    }),
+  };
+}
+
+// ------------------------------------------------------------------ my own chat settings
+//
+// CHATPREF#<email> <conv> = { muted: 'always' | iso until | null, archived, pinned }. Muted chats don't
+// notify; archived ones move under Archived until a new message comes in (unless still muted).
+
+export const MUTE_FOR = { '8h': 8 * 3600_000, '1w': 7 * 864e5, always: null };
+
+export function cleanPrefs(value, current = {}, now = Date.now()) {
+  const out = { muted: current.muted || null, archived: Boolean(current.archived), pinned: Boolean(current.pinned) };
+  if (value && 'muted' in value) {
+    const m = value.muted;
+    if (!m) out.muted = null;
+    else if (m === 'always') out.muted = 'always';
+    else if (MUTE_FOR[m]) out.muted = new Date(now + MUTE_FOR[m]).toISOString();
+    else throw new Error('Mute for 8 hours, a week or always.');
+  }
+  if (value && 'archived' in value) out.archived = Boolean(value.archived);
+  if (value && 'pinned' in value) out.pinned = Boolean(value.pinned);
+  return out;
+}
+
+export const isMuted = (prefs, now = Date.now()) => Boolean(prefs?.muted && (prefs.muted === 'always' || Date.parse(prefs.muted) > now));

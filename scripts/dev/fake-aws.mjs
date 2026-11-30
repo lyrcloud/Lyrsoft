@@ -13,6 +13,8 @@ class Command {
 export class PutObjectCommand extends Command {}
 export class GetObjectCommand extends Command {}
 export class DeleteObjectCommand extends Command {}
+export class CopyObjectCommand extends Command {}
+export class HeadObjectCommand extends Command {}
 export class GetAccountCommand extends Command {}
 export class GetEmailIdentityCommand extends Command {}
 export class SendEmailCommand extends Command {}
@@ -69,6 +71,18 @@ export class S3Client {
     if (command instanceof DeleteObjectCommand) {
       objects.delete(Key);
       return {};
+    }
+    if (command instanceof CopyObjectCommand) {
+      // CopySource is "<bucket>/<url-encoded key>".
+      const source = objects.get(decodeURIComponent(command.input.CopySource.split('/').slice(1).join('/')));
+      if (!source) throw Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey' });
+      objects.set(Key, { ...source });
+      return {};
+    }
+    if (command instanceof HeadObjectCommand) {
+      const object = objects.get(Key);
+      if (!object) throw Object.assign(new Error('NotFound'), { name: 'NotFound' });
+      return { ContentLength: object.body.length, ContentType: object.contentType };
     }
     if (command instanceof GetObjectCommand) {
       const object = objects.get(Key);

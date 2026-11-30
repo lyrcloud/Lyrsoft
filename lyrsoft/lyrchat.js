@@ -6,6 +6,7 @@
 //   #/new              new chat (phone number, email, co-workers, your Contacts)    #/group   new group
 //   #/contacts         your Lyrsoft Contacts: who's on Lyr Chat (chat or call them), and inviting the rest
 //   #/calls            call history     #/settings      notifications, install, blocked people, sign out
+//   #/starred          starred messages #/archived      archived chats   #/join/<code>   a group's invite link
 //   #/lyrbot           Lyrbot, the AI helper pinned at the top of Chats (lyrchat-bot.js)
 //   #/call/<id>        an incoming call (opened from its notification)
 //   #/meet/<id>        join a group call or meeting
@@ -121,6 +122,8 @@ const S = {
   push: 'unknown', // 'granted' | 'denied' | 'default' | 'unsupported'
   installEvent: null,
   dismissedRing: new Set(),
+  starred: null, // GET /chat/starred
+  join: null, // GET /chat/join/<code>
 };
 
 const views = new Map();
@@ -133,7 +136,8 @@ function parseRoute() {
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(query);
   if (parts[0] === 'chat' && parts[1]) return { view: 'chat', conv: parts[1], params };
-  if (['calls', 'contacts', 'requests', 'new', 'group', 'settings', 'lyrbot'].includes(parts[0])) return { view: parts[0], params };
+  if (['calls', 'contacts', 'requests', 'new', 'group', 'settings', 'lyrbot', 'starred', 'archived'].includes(parts[0])) return { view: parts[0], params };
+  if (parts[0] === 'join' && parts[1]) return { view: 'join', code: parts[1], params };
   if (parts[0] === 'call' && parts[1]) return { view: 'incoming', callId: parts[1], params };
   if (parts[0] === 'meet' && parts[1]) return { view: 'meet', meetingId: parts[1], params };
   return { view: 'chats', params };
@@ -641,7 +645,7 @@ function shell() {
 function render() {
   shell();
   const { view } = S.route;
-  app.querySelector('.lc').classList.toggle('show-main', ['chat', 'meet', 'lyrbot'].includes(view));
+  app.querySelector('.lc').classList.toggle('show-main', ['chat', 'meet', 'lyrbot', 'join'].includes(view));
   renderSide();
   renderMain();
   renderBanner();
@@ -655,7 +659,7 @@ const tabs = () => {
   const tab = (hash, ico, label, on, badge = '') => `<a class="lc-tab${on ? ' on' : ''}" href="${hash}"><span class="lc-tab-ico">${ico}</span>${label}${badge}</a>`;
   return `<nav class="lc-tabs">
     ${S.me?.mailboxCount ? `<a class="lc-tab" href="/app/#/mail" title="Your team’s mailboxes in Lyrsoft Mail"><span class="lc-tab-ico">${icon('mail')}</span>Mail</a>` : ''}
-    ${tab('#/', icon('chat'), 'Chats', ['chats', 'chat', 'requests', 'new', 'group', 'lyrbot'].includes(v), unread ? `<b class="lc-badge">${unread}</b>` : '')}
+    ${tab('#/', icon('chat'), 'Chats', ['chats', 'chat', 'requests', 'new', 'group', 'lyrbot', 'starred', 'archived', 'join'].includes(v), unread ? `<b class="lc-badge">${unread}</b>` : '')}
     ${tab('#/contacts', icon('user'), 'Contacts', v === 'contacts', S.matches.size ? `<b class="lc-badge soft">${S.matches.size}</b>` : '')}
     ${tab('#/calls', icon('phone'), 'Calls', v === 'calls')}
     ${tab('#/settings', icon('settings'), 'Settings', v === 'settings')}
@@ -670,7 +674,7 @@ function renderSide() {
   const side = app.querySelector('.lc-side');
   if (!side) return;
   const v = S.route.view;
-  const body = { calls: callsHtml, contacts: contactsHtml, settings: settingsHtml, requests: requestsHtml, new: newChatHtml, group: newGroupHtml }[v] || chatsHtml;
+  const body = { calls: callsHtml, contacts: contactsHtml, settings: settingsHtml, requests: requestsHtml, new: newChatHtml, group: newGroupHtml, starred: starredHtml, archived: archivedHtml }[v] || chatsHtml;
   side.innerHTML = body() + tabs();
 }
 
@@ -683,16 +687,20 @@ function convRow(c) {
   return `<a class="lc-row${c.unread ? ' unread' : ''}${current ? ' current' : ''}" href="#/chat/${encodeURIComponent(c.id)}">
     <span class="lc-av-wrap">${avatar}${active ? '<i class="lc-online" title="Active now"></i>' : ''}</span>
     <span class="lc-row-main"><b>${esc(name)}</b><small>${c.request === 'outgoing' ? '⏳ Request sent · ' : ''}${c.blocked ? '🚫 Blocked · ' : ''}${esc(c.lastSnippet || (c.type === 'ws' ? 'Team channel' : 'No messages yet'))}</small></span>
-    <span class="lc-row-side"><small>${esc(timeOf(c.lastMessageAt))}</small>${c.unread ? '<i class="lc-dot" aria-label="Unread"></i>' : ''}</span>
+    <span class="lc-row-side"><small>${esc(timeOf(c.lastMessageAt))}</small><span class="lc-row-flags">${c.muted ? '<i class="lc-flag" title="Muted" aria-label="Muted">🔕</i>' : ''}${c.pinned ? '<i class="lc-flag" title="Pinned" aria-label="Pinned">📌</i>' : ''}${c.unread ? `<i class="lc-dot${c.muted ? ' soft' : ''}" aria-label="Unread"></i>` : ''}</span></span>
   </a>`;
 }
 
 function chatsListHtml() {
   if (!S.list) return '<p class="loading">Loading…</p>';
   const q = S.search.trim().toLowerCase();
-  const rows = [...S.list.dms, ...S.list.groups, ...S.list.channels]
-    .filter((c) => !q || (c.title || '').toLowerCase().includes(q) || (c.lastSnippet || '').toLowerCase().includes(q))
-    .sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+  const all = [...S.list.dms, ...S.list.groups, ...S.list.channels];
+  // Archived chats wait under Archived (search still finds them); pinned ones stay on top.
+  const rows = all
+    .filter((c) => (q ? (c.title || '').toLowerCase().includes(q) || (c.lastSnippet || '').toLowerCase().includes(q) : !c.archived))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+  const archived = all.filter((c) => c.archived);
+  const archivedRow = archived.length && !q ? `<a class="lc-row lc-archived-row" href="#/archived"><span class="avatar lc-av group" aria-hidden="true">🗄</span><span class="lc-row-main"><b>Archived</b><small>${archived.length} chat${archived.length === 1 ? '' : 's'}</small></span><span class="lc-row-side">${archived.some((c) => c.unread) ? `<b class="lc-badge soft">${archived.filter((c) => c.unread).length}</b>` : ''}</span></a>` : '';
   const requests = S.list.requestCount ? `<a class="lc-row lc-requests" href="#/requests"><span class="avatar lc-av group" aria-hidden="true">✉</span><span class="lc-row-main"><b>Message requests</b><small>${S.list.requestCount} ${S.list.requestCount === 1 ? 'person wants' : 'people want'} to chat with you</small></span><span class="lc-row-side"><b class="lc-badge">${S.list.requestCount}</b></span></a>` : '';
   const pushHint = S.push === 'default' || (!Native && isIos() && !standalone() && S.push === 'unsupported')
     ? `<div class="lc-hint">${!Native && isIos() && !standalone() ? '📲 To get calls and messages when the app is closed, tap <b>Share → Add to Home Screen</b>, then open Lyr Chat from there.' : `🔔 Get calls and messages even when the app is closed. <button class="btn small primary" data-act="push-on">Turn on</button>`}</div>`
@@ -703,11 +711,37 @@ function chatsListHtml() {
   const bot = !q || 'lyrbot ai help'.includes(q)
     ? `<a class="lc-row lc-bot-row${S.route.view === 'lyrbot' ? ' current' : ''}" href="#/lyrbot">${lyrbotAvatar()}<span class="lc-row-main"><b>Lyrbot <span class="lc-bot-tag">AI</span></b><small>${esc(lyrbotSnippet())}</small></span></a>`
     : '';
-  return `${pushHint}${requests}${bot}${onChat}${rows.map(convRow).join('') || `<div class="lc-empty"><p>${q ? 'No chats match.' : 'No chats yet.'}</p><a class="btn primary" href="#/new">Start a chat</a></div>`}`;
+  return `${pushHint}${requests}${archivedRow}${bot}${onChat}${rows.map(convRow).join('') || `<div class="lc-empty"><p>${q ? 'No chats match.' : 'No chats yet.'}</p><a class="btn primary" href="#/new">Start a chat</a></div>`}`;
+}
+
+function archivedHtml() {
+  const rows = [...(S.list?.dms || []), ...(S.list?.groups || []), ...(S.list?.channels || [])].filter((c) => c.archived).sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+  return `${sideHead('Archived', '', '#/')}
+    <p class="lc-note">Archived chats stay here when new messages arrive. Unarchive one from its ⋮ menu.</p>
+    <div class="lc-list">${rows.map(convRow).join('') || '<div class="lc-empty"><p>No archived chats.</p></div>'}</div>`;
+}
+
+function starredHtml() {
+  const rows = S.starred;
+  return `${sideHead('Starred messages', '', '#/settings')}
+    <div class="lc-list">${rows === null ? '<p class="loading">Loading…</p>' : rows.map((r) => `<a class="lc-row lc-starred" href="#/chat/${encodeURIComponent(r.conv)}?m=${encodeURIComponent(r.id)}">
+      <span class="avatar lc-av group" aria-hidden="true">★</span>
+      <span class="lc-row-main"><b>${esc(r.authorName || '')} <span class="muted">· ${esc(r.title)}</span></b><small>${esc(r.snippet || 'Message')}</small></span>
+      <span class="lc-row-side"><small>${esc(timeOf(r.at))}</small></span></a>`).join('') || '<div class="lc-empty"><p>No starred messages.</p><p class="lc-note">Tap ⋯ on a message and choose ★ Star to find it here later.</p></div>'}</div>`;
+}
+
+async function loadStarred() {
+  try {
+    S.starred = (await api('GET', '/chat/starred')).starred;
+  } catch (error) {
+    S.starred = [];
+    toast(error.message);
+  }
+  if (S.route.view === 'starred') renderSide();
 }
 
 function chatsHtml() {
-  return `${sideHead('Lyr Chat', `<a class="lc-icon" href="#/group" title="New group" aria-label="New group">${icon('users')}</a><a class="lc-icon" href="#/new" title="New chat" aria-label="New chat">${icon('edit')}</a>`)}
+  return `${sideHead('Lyr Chat', `<a class="lc-icon" href="#/starred" title="Starred messages" aria-label="Starred messages">★</a><a class="lc-icon" href="#/group" title="New group" aria-label="New group">${icon('users')}</a><a class="lc-icon" href="#/new" title="New chat" aria-label="New chat">${icon('edit')}</a>`)}
     <div class="lc-search"><input type="search" placeholder="Search chats" value="${esc(S.search)}" data-input="search" aria-label="Search chats" /></div>
     <div class="lc-list">${chatsListHtml()}</div>
     <a class="lc-fab" href="#/new" aria-label="New chat">${icon('edit')}</a>`;
@@ -715,8 +749,8 @@ function chatsHtml() {
 
 function patchList() {
   const list = app.querySelector('.lc-list');
-  if (list && ['chats', 'chat', 'lyrbot'].includes(S.route.view)) list.innerHTML = chatsListHtml();
-  else if (S.route.view === 'requests') renderSide();
+  if (list && ['chats', 'chat', 'lyrbot', 'join'].includes(S.route.view)) list.innerHTML = chatsListHtml();
+  else if (['requests', 'archived'].includes(S.route.view)) renderSide();
   const tabsNode = app.querySelector('.lc-tabs');
   if (tabsNode) tabsNode.outerHTML = tabs();
 }
@@ -956,7 +990,11 @@ function settingsHtml() {
       ${inApp() ? '' : `<section class="lc-card"><h2>Android app</h2><p>${isAndroid() ? 'Get Lyr Chat as an app on this phone.' : 'Get Lyr Chat on your Android phone, with notifications and your ringtone when it’s closed.'}</p><a class="btn small primary" href="${APK_URL}" download="LyrChat.apk">⬇ Download for Android</a><p class="muted">${isAndroid() ? 'Open the downloaded file. If Android asks, allow your browser to install apps, then tap Install.' : 'On your phone, open <b>lyrsoft.com/download/lyrchat.apk</b>.'}</p></section>`}
       ${S.installEvent ? '<section class="lc-card"><h2>Install</h2><p>Add Lyr Chat to your home screen or desktop.</p><button class="btn small primary" data-act="install">⬇ Install Lyr Chat</button></section>' : ''}
       <section class="lc-card"><h2>Blocked people</h2>${S.blocked === null ? '<p class="muted">Loading…</p>' : S.blocked.length ? `<ul class="lc-blocked">${S.blocked.map((b) => `<li><span>${esc(b.name)}</span><button class="btn small" data-act="unblock" data-conv="${esc(b.conv)}">Unblock</button></li>`).join('')}</ul>` : '<p class="muted">No one. Block someone from the ⋮ menu in a chat.</p>'}</section>
+      <section class="lc-card"><h2>Chats</h2>
+        <p><a href="#/starred">★ Starred messages</a> · <a href="#/archived">🗄 Archived chats</a></p>
+      </section>
       <section class="lc-card"><h2>More</h2>
+        <p><a href="/app/#/drive" target="_blank" rel="noopener">💾 Lyr Drive</a> · <a href="/app/#/notes" target="_blank" rel="noopener">📝 Lyr Notes</a> · <a href="/app/#/connections" target="_blank" rel="noopener">🔗 Slack, Teams &amp; more</a></p>
         <p><a href="/app/#/contacts" target="_blank" rel="noopener">📇 Contacts</a> · <a href="/app/#/meetings" target="_blank" rel="noopener">📅 Scheduled meetings</a> · <a href="/app/" target="_blank" rel="noopener">Lyrsoft Work</a></p>
         <button class="btn small ghost danger" data-act="sign-out">Sign out</button>
       </section>
@@ -979,13 +1017,17 @@ function convInfo(id) {
     canCall: conversation ? conversation.canCall : ['dm', 'group'].includes(type) && (listed?.request || 'none') === 'none',
     members: conversation?.members?.length || listed?.memberCount || 0,
     canDelete: Boolean(conversation?.canDelete ?? listed?.canDelete),
+    isAdmin: Boolean(conversation?.isAdmin ?? listed?.isAdmin),
+    muted: conversation?.prefs?.muted ?? listed?.muted ?? null,
+    archived: Boolean(conversation?.prefs?.archived ?? listed?.archived),
+    pinned: Boolean(conversation?.prefs?.pinned ?? listed?.pinned),
   };
 }
 
 function convHeadHtml(id) {
   const c = convInfo(id);
   const view = views.get(id);
-  const sub = c.type === 'group' ? `${c.members} members` : c.type === 'ws' ? 'Team channel' : view?.activeText() || '';
+  const sub = c.type === 'group' ? `${c.members} members${c.isAdmin ? ' · you’re an admin' : ''}` : c.type === 'ws' ? 'Team channel' : view?.activeText() || '';
   const avatar = c.type === 'group' ? '<span class="avatar lc-av group" aria-hidden="true">👥</span>' : c.type === 'ws' ? '<span class="avatar lc-av group" aria-hidden="true">🏢</span>' : avatarHtml({ name: c.title }, 'avatar lc-av');
   const callButtons = ['dm', 'group'].includes(c.type)
     ? `<button class="lc-icon" data-act="call" data-conv="${esc(id)}" data-video="0"${c.canCall ? '' : ' disabled'} title="${c.canCall ? 'Voice call' : 'Calls work once they accept your request'}" aria-label="Voice call">${icon('phone')}</button><button class="lc-icon" data-act="call" data-conv="${esc(id)}" data-video="1"${c.canCall ? '' : ' disabled'} title="${c.canCall ? 'Video call' : 'Calls work once they accept your request'}" aria-label="Video call">${icon('video')}</button>`
@@ -993,12 +1035,18 @@ function convHeadHtml(id) {
   const menu = S.menu
     ? `<div class="lc-menu" role="menu">
         ${c.type === 'dm' ? `${c.blocked ? `<button data-act="unblock" data-conv="${esc(id)}">✅ Unblock</button>` : `<button data-act="block" data-conv="${esc(id)}">🚫 Block</button>`}<button data-act="report" data-conv="${esc(id)}">⚠️ Report and block</button>` : ''}
-        ${c.type === 'group' ? `<button data-act="group-add" data-conv="${esc(id)}">➕ Add people</button><button data-act="group-rename" data-conv="${esc(id)}">✎ Rename</button><button data-act="group-leave" data-conv="${esc(id)}">🚪 Leave group</button>` : ''}
+        ${c.type === 'group' ? `<button data-act="group-info" data-conv="${esc(id)}">ℹ️ Group info &amp; members</button><button data-act="group-add" data-conv="${esc(id)}">➕ Add people</button>` : ''}
+        <button data-act="conv-mute" data-conv="${esc(id)}">${c.muted ? '🔔 Unmute' : '🔕 Mute notifications'}</button>
+        <button data-act="conv-pref" data-pref="pinned" data-conv="${esc(id)}">${c.pinned ? '📌 Unpin chat' : '📌 Pin chat'}</button>
+        <button data-act="conv-pref" data-pref="archived" data-conv="${esc(id)}">${c.archived ? '🗄 Unarchive' : '🗄 Archive chat'}</button>
+        <a href="#/starred">★ Starred messages</a>
+        ${c.type === 'group' ? `<button data-act="group-leave" data-conv="${esc(id)}">🚪 Leave group</button>` : ''}
         ${c.canDelete ? `<button class="danger" data-act="conv-delete" data-conv="${esc(id)}">🗑 ${c.type === 'ws' ? 'Clear history' : 'Delete for everyone'}</button>` : ''}
         <a href="/app/#/chat/${encodeURIComponent(id)}" target="_blank" rel="noopener">Open in Lyrsoft Work</a>
       </div>`
     : '';
-  return `<a class="lc-icon lc-back" href="#/" aria-label="Back">${icon('back')}</a>${avatar}<div class="lc-conv-title"><b>${esc(c.title)}</b><small>${esc(sub)}</small></div>
+  const title = c.type === 'group' ? `<button class="lc-conv-title lc-title-btn" data-act="group-info" data-conv="${esc(id)}" title="Group info"><b>${esc(c.title)}</b><small>${esc(sub)}</small></button>` : `<div class="lc-conv-title"><b>${esc(c.title)}</b><small>${esc(sub)}</small></div>`;
+  return `<a class="lc-icon lc-back" href="#/" aria-label="Back">${icon('back')}</a>${avatar}${title}
     <div class="lc-head-actions">${callButtons}<button class="lc-icon" data-act="menu" aria-label="More">${icon('more')}</button>${menu}</div>`;
 }
 
@@ -1041,12 +1089,14 @@ function renderMain() {
       const v = viewFor(conv);
       v.mount(main.querySelector('.lc-conv-host')).then(() => {
         patchConvHead();
+        jumpToMessage(v);
         if (isWide()) v.focus();
       }).catch((error) => {
         main.querySelector('.lc-conv-host').innerHTML = `<div class="lc-empty"><p>${esc(error.message)}</p><a class="btn" href="#/">Back to chats</a></div>`;
       });
     }
     patchConvHead();
+    jumpToMessage(views.get(conv));
     return;
   }
   // Leaving a conversation stops its polling, unless the call's chat panel is showing it.
@@ -1061,6 +1111,14 @@ function renderMain() {
     }
     return;
   }
+  if (view === 'join') {
+    const j = S.join;
+    main.innerHTML = !j ? '<p class="loading">Loading invite…</p>' : j.error
+      ? `<div class="lc-empty lc-join"><span class="lc-join-icon" aria-hidden="true">🔗</span><h2>Invite link</h2><p class="muted">${esc(j.error)}</p><a class="btn" href="#/">Back to chats</a></div>`
+      : `<div class="lc-empty lc-join"><span class="avatar lc-av huge group" aria-hidden="true">👥</span><h2>${esc(j.title)}</h2><p class="muted">Group · ${j.memberCount} member${j.memberCount === 1 ? '' : 's'}</p>${j.description ? `<p class="lc-join-desc">${esc(j.description)}</p>` : ''}
+        <div class="lc-invite-buttons">${j.member ? `<a class="btn primary big" href="#/chat/${encodeURIComponent(j.id)}">Open group</a>` : `<button class="btn primary big" data-act="join-group" data-code="${esc(S.route.code)}">Join group</button>`}<a class="btn ghost" href="#/">Not now</a></div></div>`;
+    return;
+  }
   if (view === 'meet') {
     main.innerHTML = `<div class="lc-empty lc-join"><span class="lc-join-icon" aria-hidden="true">${icon('video')}</span><h2>Join the call</h2><p class="muted">Your browser will ask for your microphone and camera.</p>
       <div class="lc-invite-buttons"><button class="btn primary big" data-act="join" data-meeting="${esc(S.route.meetingId)}" data-video="0">📞 Join with audio</button><button class="btn big" data-act="join" data-meeting="${esc(S.route.meetingId)}" data-video="1">📹 Join with video</button></div>
@@ -1068,6 +1126,150 @@ function renderMain() {
     return;
   }
   main.innerHTML = `<div class="lc-empty lc-welcome"><img src="/brand/lyrsoft-mark.svg" alt="" width="64" height="64" /><h2>Lyr Chat</h2><p class="muted">Messages, voice and video calls with anyone on Lyrsoft.</p><a class="btn primary" href="#/new">Start a chat</a></div>`;
+}
+
+// From Starred messages (#/chat/<conv>?m=<id>): scroll to the message and flash it.
+function jumpToMessage(v) {
+  const id = S.route.params.get('m');
+  if (!id || !v?.el) return;
+  const node = v.el.querySelector(`#cv-${CSS.escape(id)}`);
+  if (!node) return;
+  node.scrollIntoView({ block: 'center' });
+  node.classList.add('flash');
+  setTimeout(() => node.classList.remove('flash'), 1400);
+}
+
+// ---------------------------------------------------------------- group info: members, admins, settings, invite link
+
+async function groupInfoDialog(conv) {
+  S.menu = false;
+  patchConvHead();
+  let v = viewFor(conv);
+  if (!v.conversation) await v.load();
+  const draw = () => {
+    const c = v.conversation;
+    const me = S.me.email;
+    const admins = new Set(c.admins || []);
+    const members = [...(c.members || [])].sort((a, b) => Number(admins.has(b)) - Number(admins.has(a)) || (c.names?.[a] || a).localeCompare(c.names?.[b] || b));
+    const st = c.settings || {};
+    return `<div class="lc-ginfo">
+      <header class="lc-ginfo-head"><span class="avatar lc-av huge group" aria-hidden="true">👥</span>
+        <h2>${esc(c.title)}</h2><p class="muted">Group · ${members.length} member${members.length === 1 ? '' : 's'}</p>
+        ${c.canEditInfo ? `<button type="button" class="btn small" data-g="rename">✎ Edit name</button>` : ''}</header>
+      <section><h3>Description</h3>${c.description ? `<p class="lc-ginfo-desc">${esc(c.description)}</p>` : '<p class="muted">No description.</p>'}${c.canEditInfo ? `<button type="button" class="btn small ghost" data-g="describe">${c.description ? 'Edit description' : 'Add description'}</button>` : ''}</section>
+      ${c.isAdmin ? `<section><h3>Invite link</h3>${c.inviteCode
+        ? `<p class="lc-ginfo-link"><code>${esc(`${location.origin}/chat/#/join/${c.inviteCode}`)}</code></p><div class="lc-invite-buttons"><button type="button" class="btn small primary" data-g="link-copy">⧉ Copy</button><button type="button" class="btn small" data-g="link-share">↗ Share</button><button type="button" class="btn small" data-g="link-reset">↻ Reset link</button><button type="button" class="btn small ghost danger" data-g="link-off">Turn off</button></div><p class="muted small">Anyone with the link can join after signing in to Lyrsoft.</p>`
+        : '<button type="button" class="btn small primary" data-g="link-make">🔗 Create invite link</button><p class="muted small">Let people join by link, like a WhatsApp group link.</p>'}</section>
+      <section><h3>Group settings</h3>
+        <label class="lc-switch"><input type="checkbox" data-g-set="adminsOnly"${st.adminsOnly ? ' checked' : ''} /><span><b>Only admins can send messages</b><small>Turn this group into announcements</small></span></label>
+        <label class="lc-switch"><input type="checkbox" data-g-set="lockInfo"${st.lockInfo ? ' checked' : ''} /><span><b>Only admins can edit group info</b><small>Name, description and pinned messages</small></span></label>
+        <label class="lc-switch"><input type="checkbox" data-g-set="membersAdd"${st.membersAdd !== false ? ' checked' : ''} /><span><b>Members can add people</b><small>Otherwise only admins add members</small></span></label>
+      </section>` : ''}
+      <section><h3>${members.length} members</h3>
+        ${c.canAdd ? '<button type="button" class="lc-row lc-ginfo-add" data-g="add"><span class="avatar lc-av group" aria-hidden="true">➕</span><span class="lc-row-main"><b>Add members</b></span></button>' : ''}
+        ${c.isAdmin ? '<button type="button" class="lc-row lc-ginfo-add" data-g="link-make"><span class="avatar lc-av group" aria-hidden="true">🔗</span><span class="lc-row-main"><b>Invite via link</b></span></button>' : ''}
+        <ul class="lc-ginfo-members">${members.map((e) => {
+          const name = e === me ? 'You' : c.names?.[e] || e;
+          return `<li>${avatarHtml({ name: c.names?.[e] || e, email: e }, 'avatar lc-av')}<span class="lc-row-main"><b>${esc(name)}</b><small>${esc(e === me ? '' : e)}</small></span>${admins.has(e) ? '<span class="lc-admin-tag">Admin</span>' : ''}
+            ${c.isAdmin && e !== me ? `<span class="lc-ginfo-actions">${admins.has(e) ? `<button type="button" class="btn small ghost" data-g="admin-off" data-email="${esc(e)}">Dismiss as admin</button>` : `<button type="button" class="btn small ghost" data-g="admin-on" data-email="${esc(e)}">Make admin</button>`}<button type="button" class="btn small ghost danger" data-g="remove" data-email="${esc(e)}">Remove</button></span>` : ''}</li>`;
+        }).join('')}</ul>
+      </section>
+      <section class="lc-ginfo-danger">
+        <button type="button" class="btn small ghost danger" data-g="leave">🚪 Exit group</button>
+        ${c.canDelete ? '<button type="button" class="btn small ghost danger" data-g="delete">🗑 Delete group for everyone</button>' : ''}
+      </section>
+    </div>`;
+  };
+  const node = document.createElement('dialog');
+  node.className = 'dialog lc-dialog lc-ginfo-dialog';
+  node.innerHTML = `<div class="lc-ginfo-wrap">${draw()}</div><div class="row end"><button type="button" class="btn" data-g="close">Close</button></div>`;
+  document.body.append(node);
+  const redraw = async () => {
+    await v.load().catch(() => {});
+    if (v.el) v.render();
+    node.querySelector('.lc-ginfo-wrap').innerHTML = draw();
+    refreshList();
+    patchConvHead();
+  };
+  const path = `/chat/${encodeURIComponent(conv)}`;
+  const linkUrl = () => `${location.origin}/chat/#/join/${v.conversation.inviteCode}`;
+  node.addEventListener('close', () => node.remove());
+  node.addEventListener('change', async (e) => {
+    const box = e.target.closest('[data-g-set]');
+    if (!box) return;
+    try {
+      await api('PATCH', path, { settings: { [box.dataset.gSet]: box.checked } });
+      await redraw();
+    } catch (error) {
+      toast(error.message);
+      box.checked = !box.checked;
+    }
+  });
+  node.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-g]');
+    if (!b) return;
+    const g = b.dataset.g;
+    const who = b.dataset.email;
+    const name = who && (v.conversation.names?.[who] || who);
+    try {
+      if (g === 'close') return node.close();
+      if (g === 'rename') {
+        const title = prompt('Group name', v.conversation.title);
+        if (!title?.trim()) return;
+        await api('PATCH', path, { name: title });
+      } else if (g === 'describe') {
+        const description = prompt('Group description', v.conversation.description || '');
+        if (description === null) return;
+        await api('PATCH', path, { description });
+      } else if (g === 'add') {
+        node.close();
+        return actions['group-add']({ dataset: { conv } });
+      } else if (g === 'admin-on' || g === 'admin-off') {
+        await api('POST', `${path}/admins`, { email: who, on: g === 'admin-on' });
+        toast(g === 'admin-on' ? `${name} is now an admin` : `${name} is no longer an admin`);
+      } else if (g === 'remove') {
+        if (!confirm(`Remove ${name} from “${v.conversation.title}”?`)) return;
+        await api('DELETE', `${path}/members/${encodeURIComponent(who)}`);
+        toast(`Removed ${name}`);
+      } else if (g === 'link-make' || g === 'link-reset') {
+        if (g === 'link-reset' && !confirm('Reset the invite link? The old link stops working.')) return;
+        await api('POST', `${path}/invite`, { reset: g === 'link-reset' });
+      } else if (g === 'link-off') {
+        await api('DELETE', `${path}/invite`);
+      } else if (g === 'link-copy') {
+        await navigator.clipboard.writeText(linkUrl());
+        return toast('Invite link copied');
+      } else if (g === 'link-share') {
+        const text = `Join my Lyr Chat group “${v.conversation.title}”: ${linkUrl()}`;
+        if (navigator.share) await navigator.share({ title: v.conversation.title, text, url: linkUrl() }).catch(() => {});
+        else {
+          await navigator.clipboard.writeText(text);
+          toast('Invite copied');
+        }
+        return;
+      } else if (g === 'leave') {
+        node.close();
+        return actions['group-leave']({ dataset: { conv } });
+      } else if (g === 'delete') {
+        node.close();
+        return actions['conv-delete']({ dataset: { conv } });
+      }
+      await redraw();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  node.showModal();
+}
+
+async function setPrefs(conv, prefs) {
+  try {
+    await api('PATCH', `/chat/${encodeURIComponent(conv)}/prefs`, prefs);
+    S.menu = false;
+    await reloadConversation(conv);
+  } catch (error) {
+    toast(error.message);
+  }
 }
 
 // ---------------------------------------------------------------- call overlays
@@ -1116,6 +1318,14 @@ async function route() {
   if (view === 'calls' && S.calls === null) loadCalls();
   if (view === 'calls' && S.calls) loadCalls();
   if (view === 'settings') loadBlocked();
+  if (view === 'starred') loadStarred();
+  if (view === 'join') {
+    S.join = null;
+    api('GET', `/chat/join/${encodeURIComponent(S.route.code)}`)
+      .then((j) => (S.join = j))
+      .catch((error) => (S.join = { error: error.message }))
+      .finally(() => S.route.view === 'join' && renderMain());
+  }
   if (view === 'contacts' || view === 'new') loadBook();
   if (view === 'new' && S.route.params.get('to') === 'support') {
     // From Lyrbot's "Lyr Chat" button on a Lyr site: straight into a chat with Lyrsoft Support.
@@ -1328,7 +1538,46 @@ const actions = {
     }
   },
   'meet-show-call': () => meetings.showCall(),
+  'group-info': (t) => groupInfoDialog(t.dataset.conv),
+  'conv-pref': (t) => {
+    const c = convInfo(t.dataset.conv);
+    const pref = t.dataset.pref;
+    setPrefs(t.dataset.conv, { [pref]: !c[pref] }).then(() => toast(pref === 'archived' ? (c.archived ? 'Unarchived' : 'Archived') : c.pinned ? 'Unpinned' : 'Pinned'));
+    if (pref === 'archived' && !c.archived && !isWide()) go('#/');
+  },
+  'conv-mute': async (t) => {
+    const c = convInfo(t.dataset.conv);
+    if (c.muted) return setPrefs(t.dataset.conv, { muted: null }).then(() => toast('Unmuted'));
+    const choice = await choiceDialog('Mute notifications', [['8h', '8 hours'], ['1w', '1 week'], ['always', 'Always']]);
+    if (choice) setPrefs(t.dataset.conv, { muted: choice }).then(() => toast('Muted'));
+  },
+  'join-group': async (t) => {
+    try {
+      const { id } = await api('POST', `/chat/join/${encodeURIComponent(t.dataset.code)}`);
+      await refreshList();
+      toast('You joined the group');
+      go(`#/chat/${encodeURIComponent(id)}`);
+    } catch (error) {
+      toast(error.message);
+    }
+  },
 };
+
+function choiceDialog(title, choices) {
+  return new Promise((resolve) => {
+    const node = document.createElement('dialog');
+    node.className = 'dialog lc-dialog';
+    node.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2><div class="lc-choices">${choices.map(([v, label], i) => `<label class="lc-row"><input type="radio" name="c" value="${esc(v)}"${i === 0 ? ' checked' : ''} /><span class="lc-row-main"><b>${esc(label)}</b></span></label>`).join('')}</div>
+      <div class="row end"><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="ok">OK</button></div></form>`;
+    document.body.append(node);
+    node.addEventListener('close', () => {
+      const v = node.returnValue === 'ok' ? node.querySelector('input:checked')?.value : null;
+      node.remove();
+      resolve(v);
+    });
+    node.showModal();
+  });
+}
 
 async function blockAction(conv, body) {
   try {

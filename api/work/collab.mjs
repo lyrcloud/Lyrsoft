@@ -52,6 +52,21 @@
 //   DELETE /calls/{id}[?everyone=1]             remove from my call history (admins); for everyone (super admin)
 //   DELETE /calls                               clear my call history (admins and the super admin)
 //   POST /public/call                           { id, email, t } "Decline" from a notification (signed token)
+//
+// WhatsApp-style extras (rules in lyrchat-model.mjs):
+//   PATCH  /chat/{conv}                         also { description, settings: { adminsOnly, lockInfo, membersAdd } }
+//   DELETE /chat/{conv}/members/{email}         remove someone from a group (group admins)
+//   POST   /chat/{conv}/admins                  { email, on } make or dismiss a group admin
+//   POST   /chat/{conv}/invite                  { reset? } the group's invite link (admins); DELETE turns it off
+//   GET    /chat/join/{code}, POST /chat/join/{code}   preview and join a group from its invite link
+//   POST   /chat/{conv}/messages                also { poll: { question, options, multiple } }
+//   POST   /chat/{conv}/messages/{id}/vote      { at, options: [i] }
+//   POST   /chat/{conv}/messages/{id}/forward   { at, to: [conv] } (files are copied, marked "Forwarded")
+//   POST   /chat/{conv}/messages/{id}/pin       { at, on } pin to the top of the chat (up to 3)
+//   POST   /chat/{conv}/messages/{id}/star      { at, on }      GET /chat/starred   my starred messages
+//   DELETE /chat/{conv}/messages/{id}?at=&forMe=1   hide a message just for me
+//   PATCH  /chat/{conv}/prefs                   { muted: '8h' | '1w' | 'always' | null, archived, pinned } (just for me)
+//   CHATINVITE#<code> META = { conv }     STAR#<email> <conv>#<at>#<id>     CHATPREF#<email> <conv>
 //   GET  /push/key, POST /push/subscribe, POST /push/unsubscribe   Web Push for new messages and calls
 //   POST /push/native                           { token, platform } the phone app's FCM token (push.mjs)
 //
@@ -69,7 +84,7 @@
 //   CALL#<id>        META                a ringing or finished call (lyrchat-model.mjs)
 //   CALL#<id>        USER#<email>        caller and callees  GSI1: CALLUSER#<email> / <startedAt>#<id>
 import { CreateAttendeeCommand, CreateMeetingCommand, DeleteMeetingCommand, GetMeetingCommand } from '@aws-sdk/client-chime-sdk-meetings';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { safeFilename } from '../mail/model.mjs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -97,6 +112,24 @@ import {
   requestState,
   ringsFor,
   validCallToken,
+  canAddToGroup,
+  canEditGroupInfo,
+  canSendInGroup,
+  cleanDescription,
+  cleanPoll,
+  cleanPrefs,
+  cleanSettings,
+  FORWARD_TARGETS_MAX,
+  groupAdmins,
+  groupSettings,
+  INVITE_CODE_RE,
+  isGroupAdmin,
+  isMuted,
+  pollOut,
+  setAdmin,
+  togglePin,
+  votePoll,
+  withoutMember,
 } from './lyrchat-model.mjs';
 import {
   ACTIVE_MS,
@@ -212,9 +245,9 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     if (!push || !['dm', 'group'].includes(meta.type) || ['system', 'call'].includes(message.kind)) return;
     const recipients = [];
     for (const email of meta.members.filter((e) => e !== me.email).slice(0, 100)) {
-      if (!(await blockedBy(email, me.email))) recipients.push(email);
+      if (!(await blockedBy(email, me.email)) && !isMuted(await get(`CHATPREF#${email}`, conv))) recipients.push(email);
     }
-    const snippet = message.body ? snippetOf(message.body) : message.attachments?.length ? (message.attachments.some((a) => /^audio\//.test(a.type)) ? '🎙 Voice message' : message.attachments.some((a) => /^image\//.test(a.type)) ? '📷 Photo' : '📎 File') : '';
+    const snippet = message.poll ? `📊 ${message.poll.question}` : message.body ? snippetOf(message.body) : message.attachments?.length ? (message.attachments.some((a) => /^audio\//.test(a.type)) ? '🎙 Voice message' : message.attachments.some((a) => /^image\//.test(a.type)) ? '📷 Photo' : '📎 File') : '';
     const request = requestState(meta, me.email) === 'outgoing';
     await push.send(recipients, messagePush({ conv, meta, author: shownName(meta, me.email, me.name || me.email), snippet, request }), { ttl: 86400, topic: `m${conv.replace(/\W/g, '')}` });
   }
@@ -223,8 +256,10 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   const signedUrl = (key, download) =>
     getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: key, ...(download ? { ResponseContentDisposition: `attachment; filename="${download.replace(/"/g, '')}"` } : {}) }), { expiresIn: 3600 });
 
-  async function messageOut(m, me, nameOf = (e) => e) {
+  async function messageOut(m, me, nameOf = (e) => e, extra = {}) {
     const deleted = Boolean(m.deletedAt);
+    // Hidden just for me ("Delete for me"): the app drops it from the list.
+    if (m.hiddenFor?.includes(me.email)) return { id: m.id, at: m.createdAt, createdAt: m.createdAt, hidden: true };
     return {
       id: m.id,
       at: m.createdAt,
@@ -238,8 +273,12 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       createdAt: m.createdAt,
       editedAt: m.editedAt || null,
       deleted,
-      canEdit: canEditMessage(m, me.email, me.globalRole),
-      canDelete: canDeleteMessage(m, me.email, me.globalRole),
+      canEdit: canEditMessage(m, me.email, me.globalRole) && !m.poll,
+      canDelete: canDeleteMessage(m, me.email, me.globalRole) || Boolean(extra.groupAdmin && !deleted && m.kind !== 'system' && m.kind !== 'call'),
+      deletedByAdmin: deleted && m.deletedBy && m.deletedBy !== m.authorEmail ? true : undefined,
+      forwarded: m.forwarded || undefined,
+      poll: m.poll && !deleted ? pollOut(m.poll, me.email, nameOf) : undefined,
+      starred: extra.starred?.has(m.id) || undefined,
       replyTo: deleted ? null : m.replyTo || null,
       reactions: deleted ? [] : reactionsOut(m.reactions, me.email, nameOf),
       attachments: deleted
@@ -248,15 +287,15 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     };
   }
 
-  async function postMessage(me, conv, meta, { body, kind = 'text', meetingId = null, replyTo = null, attachments = [], callId = null, video = null }) {
+  async function postMessage(me, conv, meta, { body, kind = 'text', meetingId = null, replyTo = null, attachments = [], callId = null, video = null, forwarded = false, poll = null, via = '' }) {
     const createdAt = now();
     const id = newId();
-    const message = { PK: `CHAT#${conv}`, SK: `MSG#${createdAt}#${id}`, id, conv, body, kind, meetingId, callId, video, replyTo, attachments, authorEmail: me.email, authorName: me.name || '', createdAt, updatedAt: createdAt };
+    const message = { PK: `CHAT#${conv}`, SK: `MSG#${createdAt}#${id}`, id, conv, body, kind, meetingId, callId, video, replyTo, attachments, authorEmail: me.email, authorName: (me.name || '') + (via ? ` via ${via}` : ''), createdAt, updatedAt: createdAt, ...(forwarded ? { forwarded: true } : {}), ...(poll ? { poll } : {}) };
     await put(message);
     // A channel's title comes from its workspace, so it isn't stored; a group keeps its own name.
     const { title, ...rest } = meta;
     const stored = meta.type === 'group' ? meta : rest;
-    await put({ ...stored, PK: `CHAT#${conv}`, SK: 'META', conv, lastMessageAt: createdAt, lastSnippet: snippetOf(kind === 'meeting' ? `📹 ${body}` : kind === 'call' ? `${video ? '📹' : '📞'} ${body}` : body || (attachments.length ? (attachments.every((a) => /^audio\//.test(a.type)) ? '🎙 Voice message' : `📎 ${attachments.length === 1 ? attachments[0].name : `${attachments.length} files`}`) : '')), lastAuthor: me.email });
+    await put({ ...stored, PK: `CHAT#${conv}`, SK: 'META', conv, lastMessageAt: createdAt, lastSnippet: snippetOf(poll ? `📊 ${poll.question}` : kind === 'meeting' ? `📹 ${body}` : kind === 'call' ? `${video ? '📹' : '📞'} ${body}` : body || (attachments.length ? (attachments.every((a) => /^audio\//.test(a.type)) ? '🎙 Voice message' : `📎 ${attachments.length === 1 ? attachments[0].name : `${attachments.length} files`}`) : '')), lastAuthor: me.email });
     await put({ PK: `CHATREAD#${me.email}`, SK: conv, lastReadAt: createdAt });
     await notifyMessage(me, conv, meta, message).catch((error) => console.error('Message push failed', error));
     return message;
@@ -269,14 +308,21 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   route('GET', '/chat', async (me) => {
     await touchPresence(me);
     const reads = new Map((await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `CHATREAD#${me.email}` } })).map((r) => [r.SK, r.lastReadAt]));
-    const out = (conv, meta, extra) => ({
-      id: conv,
-      lastMessageAt: meta?.lastMessageAt || null,
-      lastSnippet: meta?.lastSnippet || '',
-      lastAuthor: meta?.lastAuthor || null,
-      unread: isUnread(meta, me.email, reads.get(conv)),
-      ...extra,
-    });
+    const prefs = new Map((await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `CHATPREF#${me.email}` } })).map((r) => [r.SK, r]));
+    const out = (conv, meta, extra) => {
+      const p = prefs.get(conv);
+      return {
+        id: conv,
+        lastMessageAt: meta?.lastMessageAt || null,
+        lastSnippet: meta?.lastSnippet || '',
+        lastAuthor: meta?.lastAuthor || null,
+        unread: isUnread(meta, me.email, reads.get(conv)),
+        muted: isMuted(p) ? p.muted : null,
+        archived: Boolean(p?.archived),
+        pinned: Boolean(p?.pinned),
+        ...extra,
+      };
+    };
     const channels = await Promise.all(
       (await memberships(me.email)).map(async (m) => out(channelId(m.wsId), await get(`CHAT#${channelId(m.wsId)}`, 'META'), { type: 'ws', title: m.wsName, wsId: m.wsId })),
     );
@@ -288,7 +334,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         const meta = await get(`CHAT#${row.conv}`, 'META');
         if (!meta) return null;
         if (meta.type === 'group') {
-          return out(row.conv, meta, { type: 'group', title: meta.title, memberCount: meta.members.length, members: meta.members, canDelete: canDeleteConversation(meta, me.email, me.globalRole) });
+          return out(row.conv, meta, { type: 'group', title: meta.title, memberCount: meta.members.length, members: meta.members, isAdmin: isGroupAdmin(meta, me.email, me.globalRole), canDelete: canDeleteConversation(meta, me.email, me.globalRole) || groupAdmins(meta).includes(me.email) });
         }
         const other = meta.members.find((e) => e !== me.email) || me.email;
         const request = requestState(meta, me.email);
@@ -317,7 +363,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       requests: requests.sort(byRecent),
       contacts,
       requestCount: requests.length,
-      unreadCount: [...channels, ...groups, ...dms].filter((c) => c.unread).length,
+      unreadCount: [...channels, ...groups, ...dms].filter((c) => c.unread && !c.archived).length,
     };
   });
 
@@ -516,6 +562,9 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       members,
       names: Object.fromEntries([[me.email, me.name || ''], ...people.map((p) => [p.email, p.name || ''])]),
       createdBy: me.email,
+      admins: [me.email],
+      description: tryClean(() => cleanDescription(body.description || '')),
+      settings: cleanSettings(body.settings),
       createdAt: now(),
     };
     await put(meta);
@@ -526,6 +575,26 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
 
   route('PATCH', '/chat/{conv}', async (me, { conv }, body) => {
     let meta = await openGroup(me, conv);
+    const admin = isGroupAdmin(meta, me.email, me.globalRole);
+    if (('name' in body || 'description' in body) && !canEditGroupInfo(meta, me.email, me.globalRole)) throw new HttpError(403, 'Only group admins can change the group’s info.');
+    if (body.add && !canAddToGroup(meta, me.email, me.globalRole)) throw new HttpError(403, 'Only group admins can add people to this group.');
+    if (body.settings) {
+      if (!admin) throw new HttpError(403, 'Only group admins can change group settings.');
+      const settings = cleanSettings(body.settings, meta.settings);
+      const before = groupSettings(meta);
+      meta = { ...meta, settings };
+      await put(meta);
+      if (before.adminsOnly !== settings.adminsOnly) await notice(me, conv, meta, `${me.name || me.email} ${settings.adminsOnly ? 'changed this group so only admins can send messages' : 'changed this group so everyone can send messages'}`);
+      if (before.lockInfo !== settings.lockInfo) await notice(me, conv, meta, `${me.name || me.email} ${settings.lockInfo ? 'allowed only admins to edit this group’s info' : 'allowed everyone to edit this group’s info'}`);
+    }
+    if ('description' in body) {
+      const description = tryClean(() => cleanDescription(body.description));
+      if (description !== (meta.description || '')) {
+        meta = { ...meta, description };
+        await put(meta);
+        await notice(me, conv, meta, `${me.name || me.email} ${description ? 'changed the group description' : 'removed the group description'}`);
+      }
+    }
     if ('name' in body) {
       const name = tryClean(() => cleanGroupName(body.name));
       if (name !== meta.title) {
@@ -544,16 +613,108 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       await notice(me, conv, meta, `${me.name || me.email} added ${added.map((p) => p.name || p.email).join(', ')}`);
     }
     const { PK, SK, ...group } = meta;
-    return { group: { id: conv, title: group.title, members: group.members, names: group.names } };
+    return { group: { id: conv, title: group.title, members: group.members, names: group.names, description: group.description || '', settings: groupSettings(group), admins: groupAdmins(group) } };
   });
 
   route('POST', '/chat/{conv}/leave', async (me, { conv }) => {
     const meta = await openGroup(me, conv);
-    const next = { ...meta, members: meta.members.filter((e) => e !== me.email) };
+    const next = withoutMember(meta, me.email);
     await notice(me, conv, next, `${me.name || me.email} left the group`);
-    await put({ ...(await get(`CHAT#${conv}`, 'META')), members: next.members });
+    await put({ ...(await get(`CHAT#${conv}`, 'META')), members: next.members, admins: next.admins });
     await db.del(`CHAT#${conv}`, `MEMBER#${me.email}`);
     return { left: true };
+  });
+
+  // ---------------------------------------------------------------- group admins, removing people, invite links
+
+  async function openAdminGroup(me, conv) {
+    const meta = await openGroup(me, conv);
+    if (!isGroupAdmin(meta, me.email, me.globalRole)) throw new HttpError(403, 'Only group admins can do that.');
+    return meta;
+  }
+
+  route('DELETE', '/chat/{conv}/members/{email}', async (me, { conv, email }) => {
+    const meta = await openAdminGroup(me, conv);
+    const who = String(email).toLowerCase();
+    if (who === me.email) throw bad('Use “Leave group” to leave.');
+    if (!meta.members.includes(who)) throw new HttpError(404, 'They aren’t in this group.');
+    const next = withoutMember(meta, who);
+    await put(next);
+    await db.del(`CHAT#${conv}`, `MEMBER#${who}`);
+    await notice(me, conv, next, `${me.name || me.email} removed ${meta.names?.[who] || who}`);
+    return { removed: true, members: next.members, admins: next.admins };
+  });
+
+  route('POST', '/chat/{conv}/admins', async (me, { conv }, body) => {
+    const meta = await openAdminGroup(me, conv);
+    const who = String(body.email || '').toLowerCase();
+    const next = tryClean(() => setAdmin(meta, who, body.on !== false));
+    await put(next);
+    const name = meta.names?.[who] || who;
+    await notice(me, conv, next, body.on !== false ? `${me.name || me.email} made ${name} a group admin` : `${name} is no longer a group admin`);
+    return { admins: next.admins };
+  });
+
+  // The group's invite link: anyone with it can join (after signing in), like a WhatsApp group link.
+  route('POST', '/chat/{conv}/invite', async (me, { conv }, body) => {
+    let meta = await openAdminGroup(me, conv);
+    if (!meta.inviteCode || body.reset) {
+      if (meta.inviteCode) await db.del(`CHATINVITE#${meta.inviteCode}`, 'META');
+      const code = randomBytes(16).toString('base64url');
+      meta = { ...meta, inviteCode: code };
+      await put(meta);
+      await put({ PK: `CHATINVITE#${code}`, SK: 'META', conv, by: me.email, at: now() });
+    }
+    return { code: meta.inviteCode, url: `${siteUrl}/chat/#/join/${meta.inviteCode}` };
+  });
+
+  route('DELETE', '/chat/{conv}/invite', async (me, { conv }) => {
+    const meta = await openAdminGroup(me, conv);
+    if (meta.inviteCode) await db.del(`CHATINVITE#${meta.inviteCode}`, 'META');
+    const { inviteCode, ...rest } = meta;
+    await put(rest);
+    return { code: null };
+  });
+
+  async function groupFromInvite(code) {
+    const link = INVITE_CODE_RE.test(String(code)) ? await get(`CHATINVITE#${code}`, 'META') : null;
+    const meta = link && (await get(`CHAT#${link.conv}`, 'META'));
+    if (!meta || meta.inviteCode !== code) throw new HttpError(404, 'This invite link was reset or doesn’t exist.');
+    return meta;
+  }
+
+  route('GET', '/chat/join/{code}', async (me, { code }) => {
+    const meta = await groupFromInvite(code);
+    return { id: meta.conv, title: meta.title, description: meta.description || '', memberCount: meta.members.length, member: meta.members.includes(me.email) };
+  });
+
+  route('POST', '/chat/join/{code}', async (me, { code }) => {
+    const meta = await groupFromInvite(code);
+    if (meta.members.includes(me.email)) return { id: meta.conv, joined: false };
+    if (meta.members.length + 1 > GROUP_MEMBERS_MAX) throw bad(`This group is full (${GROUP_MEMBERS_MAX} people).`);
+    if ((await countUse(`group-join#${me.userId}`, 'day')) > 50) throw new HttpError(429, 'You’ve joined a lot of groups today. Try again tomorrow.');
+    const next = { ...meta, members: [...meta.members, me.email], names: { ...meta.names, [me.email]: me.name || '' } };
+    await put(next);
+    await put(memberRow(meta.conv, me.email));
+    await notice(me, meta.conv, next, `${me.name || me.email} joined using this group’s invite link`);
+    return { id: meta.conv, joined: true };
+  });
+
+  // ---------------------------------------------------------------- my own chat settings: mute, archive, pin
+
+  route('PATCH', '/chat/{conv}/prefs', async (me, { conv }, body) => {
+    await openConversation(me, conv);
+    const current = (await get(`CHATPREF#${me.email}`, conv)) || {};
+    const prefs = tryClean(() => cleanPrefs(body, current));
+    await put({ PK: `CHATPREF#${me.email}`, SK: conv, ...prefs });
+    return { prefs };
+  });
+
+  // ---------------------------------------------------------------- starred messages
+
+  route('GET', '/chat/starred', async (me) => {
+    const rows = await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `STAR#${me.email}` } });
+    return { starred: rows.map(({ PK, SK, ...r }) => r).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 500) };
   });
 
   // Deletes a conversation's messages, their files and everyone's read marks (keeps the META row).
@@ -587,8 +748,8 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   route('DELETE', '/chat/{conv}', async (me, { conv }) => {
     const { meta } = await openConversation(me, conv);
     const type = meta.type || (conv.startsWith('ws.') ? 'ws' : 'dm');
-    if (!canDeleteConversation({ ...meta, type }, me.email, me.globalRole)) {
-      throw new HttpError(403, type === 'group' ? 'Only an admin who made this group, or the super admin, can delete it.' : 'Only the super admin can delete this conversation.');
+    if (!canDeleteConversation({ ...meta, type }, me.email, me.globalRole) && !(type === 'group' && groupAdmins(meta).includes(me.email))) {
+      throw new HttpError(403, type === 'group' ? 'Only a group admin can delete this group.' : 'Only the super admin can delete this conversation.');
     }
     return deleteConversation(conv);
   });
@@ -625,6 +786,9 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     const other = type === 'dm' ? otherOf(meta, me.email) : null;
     const blocked = other ? await blockedBy(me.email, other) : false;
     const request = type === 'dm' ? requestState(meta, me.email) : 'none';
+    const groupAdmin = type === 'group' && isGroupAdmin(meta, me.email, me.globalRole);
+    const starred = new Set((await queryAll({ KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `STAR#${me.email}`, ':sk': `${conv}#` } })).map((r) => r.id));
+    const prefs = (await get(`CHATPREF#${me.email}`, conv)) || {};
     const out = {
       serverTime,
       conversation: {
@@ -633,10 +797,20 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         label: meta.request?.label || '',
         support: Boolean(meta.request?.support),
         blocked,
-        canDelete: canDeleteConversation({ ...meta, type }, me.email, me.globalRole),
+        canDelete: canDeleteConversation({ ...meta, type }, me.email, me.globalRole) || (type === 'group' && groupAdmins(meta).includes(me.email)),
+        description: meta.description || '',
+        admins: type === 'group' ? groupAdmins(meta) : [],
+        isAdmin: groupAdmin,
+        settings: type === 'group' ? groupSettings(meta) : null,
+        canSend: canSendInGroup(meta, me.email, me.globalRole),
+        canEditInfo: type === 'group' ? canEditGroupInfo(meta, me.email, me.globalRole) : false,
+        canAdd: type === 'group' ? canAddToGroup(meta, me.email, me.globalRole) : false,
+        inviteCode: groupAdmin ? meta.inviteCode || null : null,
+        pins: meta.pins || [],
+        prefs: { muted: isMuted(prefs) ? prefs.muted : null, archived: Boolean(prefs.archived), pinned: Boolean(prefs.pinned) },
         canCall: type === 'group' || (type === 'dm' && canCall(meta, me.email, blocked || (await blockedBy(other, me.email)))),
       },
-      messages: (await Promise.all(messages.map((m) => messageOut(m, me, nameOf)))).map((m) => (supportAccount(meta) && m.authorEmail === supportAccount(meta) && me.email !== m.authorEmail ? { ...m, authorName: SUPPORT_NAME } : m)),
+      messages: (await Promise.all(messages.map((m) => messageOut(m, me, nameOf, { starred, groupAdmin })))).map((m) => (supportAccount(meta) && m.authorEmail === supportAccount(meta) && me.email !== m.authorEmail ? { ...m, authorName: SUPPORT_NAME } : m)),
       typing,
       // No read receipts or "active" until a request is accepted.
       reads: request === 'none' ? reads : {},
@@ -647,6 +821,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
 
   route('POST', '/chat/{conv}/messages', async (me, { conv }, body) => {
     let { meta } = await openConversation(me, conv);
+    if (!canSendInGroup(meta, me.email, me.globalRole)) throw new HttpError(403, 'Only admins can send messages to this group.');
     if (meta.type === 'dm') {
       const other = otherOf(meta, me.email);
       const reason = postBlocked(meta, me.email, await eitherBlocked(me.email, other));
@@ -658,10 +833,12 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       } else if (requestState(meta, me.email) === 'outgoing') await put(memberRow(conv, other));
     }
     const attachments = tryClean(() => cleanAttachments(body.attachments, conv));
-    const text = attachments.length && !String(body.body || '').trim() ? '' : tryClean(() => cleanMessage(body.body));
+    const poll = body.poll ? tryClean(() => cleanPoll(body.poll)) : null;
+    if (poll && meta.type === 'ws') throw bad('Polls work in groups and direct chats.');
+    const text = poll ? '' : attachments.length && !String(body.body || '').trim() ? '' : tryClean(() => cleanMessage(body.body));
     let replyTo = null;
     if (body.replyTo) replyTo = replyQuote(await openMessage(conv, body.replyTo.id, body.replyTo.at));
-    const message = await postMessage(me, conv, meta, { body: text, replyTo, attachments });
+    const message = await postMessage(me, conv, meta, { body: text, replyTo, attachments, poll });
     await db.del(`CHAT#${conv}`, `TYPING#${me.email}`);
     return [201, maskJson({ message: await messageOut(message, me) }, maskFor(meta, me.email))];
   });
@@ -677,11 +854,20 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   });
 
   route('DELETE', '/chat/{conv}/messages/{id}', async (me, { conv, id }, _b, query) => {
-    await openConversation(me, conv);
+    const { meta } = await openConversation(me, conv);
     const message = await openMessage(conv, id, query.get('at'));
-    if (!canDeleteMessage(message, me.email, me.globalRole)) throw new HttpError(403, 'You can only unsend your own messages.');
+    if (query.get('forMe') === '1') {
+      // "Delete for me": only this person stops seeing it.
+      const next = { ...message, hiddenFor: [...new Set([...(message.hiddenFor || []), me.email])], updatedAt: now() };
+      await put(next);
+      await db.del(`STAR#${me.email}`, `${conv}#${message.createdAt}#${message.id}`);
+      return { message: await messageOut(next, me) };
+    }
+    const groupAdmin = meta.type === 'group' && isGroupAdmin(meta, me.email, me.globalRole) && !['system', 'call'].includes(message.kind);
+    if (!canDeleteMessage(message, me.email, me.globalRole) && !groupAdmin) throw new HttpError(403, 'You can only unsend your own messages.');
     for (const a of message.attachments || []) await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: a.key })).catch(() => {});
-    const next = { ...message, body: '', attachments: [], reactions: {}, replyTo: null, deletedAt: now(), updatedAt: now() };
+    const next = { ...message, body: '', attachments: [], reactions: {}, replyTo: null, poll: null, deletedAt: now(), deletedBy: me.email, updatedAt: now() };
+    if ((meta.pins || []).some((p) => p.id === message.id)) await put({ ...(await get(`CHAT#${conv}`, 'META')), pins: togglePin(meta.pins, message, false) });
     await put(next);
     // If it was the latest message, the conversation list shouldn't keep previewing it.
     const stored = await get(`CHAT#${conv}`, 'META');
@@ -696,6 +882,70 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     const next = { ...message, reactions: tryClean(() => toggleReaction(message.reactions, body.emoji, me.email)), updatedAt: now() };
     await put(next);
     return { message: await messageOut(next, me) };
+  });
+
+  route('POST', '/chat/{conv}/messages/{id}/vote', async (me, { conv, id }, body) => {
+    const { meta } = await openConversation(me, conv);
+    const message = await openMessage(conv, id, body.at);
+    if (!message.poll || message.deletedAt) throw bad('That isn’t a poll.');
+    const next = { ...message, poll: tryClean(() => votePoll(message.poll, me.email, body.options)), updatedAt: now() };
+    await put(next);
+    const nameOf = (email) => (email === me.email ? 'You' : meta.names?.[email] || email);
+    return { message: await messageOut(next, me, nameOf) };
+  });
+
+  // Forwarding copies the message (and its files) into up to five other chats I can write in.
+  route('POST', '/chat/{conv}/messages/{id}/forward', async (me, { conv, id }, body) => {
+    await openConversation(me, conv);
+    const message = await openMessage(conv, id, body.at);
+    if (message.deletedAt || message.hiddenFor?.includes(me.email) || !['text', undefined].includes(message.kind)) throw bad('You can’t forward that message.');
+    const targets = [...new Set(Array.isArray(body.to) ? body.to.map(String) : [])];
+    if (!targets.length) throw bad('Choose a chat to forward to.');
+    if (targets.length > FORWARD_TARGETS_MAX) throw bad(`Forward to up to ${FORWARD_TARGETS_MAX} chats at a time.`);
+    const sent = [];
+    for (const target of targets) {
+      const { meta } = await openConversation(me, target);
+      if (!canSendInGroup(meta, me.email, me.globalRole)) throw new HttpError(403, `Only admins can send messages to ${meta.title || 'that group'}.`);
+      if (meta.type === 'dm') {
+        const reason = postBlocked(meta, me.email, await eitherBlocked(me.email, otherOf(meta, me.email)));
+        if (reason) throw new HttpError(403, reason);
+      }
+      const attachments = [];
+      for (const a of message.attachments || []) {
+        const key = `${attachmentPrefix(target)}${randomUUID()}/${safeFilename(a.name)}`;
+        await s3.send(new CopyObjectCommand({ Bucket: bucket, Key: key, CopySource: `${bucket}/${a.key.split('/').map(encodeURIComponent).join('/')}` }));
+        attachments.push({ ...a, key });
+      }
+      const poll = message.poll ? { ...message.poll, votes: {} } : null;
+      const posted = await postMessage(me, target, meta, { body: message.body || '', attachments, poll, forwarded: true });
+      sent.push({ conv: target, id: posted.id });
+    }
+    return { sent };
+  });
+
+  route('POST', '/chat/{conv}/messages/{id}/pin', async (me, { conv, id }, body) => {
+    const { meta } = await openConversation(me, conv);
+    if (!canEditGroupInfo(meta, me.email, me.globalRole)) throw new HttpError(403, 'Only group admins can pin messages in this group.');
+    const message = await openMessage(conv, id, body.at);
+    if (message.deletedAt || message.kind === 'system') throw bad('You can’t pin that.');
+    const stored = (await get(`CHAT#${conv}`, 'META')) || { PK: `CHAT#${conv}`, SK: 'META', conv, type: meta.type };
+    const pins = togglePin(stored.pins, message, body.on !== false);
+    await put({ ...stored, pins });
+    if (body.on !== false) await notice(me, conv, { ...meta, pins }, `${me.name || me.email} pinned a message`);
+    return { pins };
+  });
+
+  route('POST', '/chat/{conv}/messages/{id}/star', async (me, { conv, id }, body) => {
+    const { meta } = await openConversation(me, conv);
+    const message = await openMessage(conv, id, body.at);
+    const sk = `${conv}#${message.createdAt}#${message.id}`;
+    if (body.on === false) await db.del(`STAR#${me.email}`, sk);
+    else {
+      if (message.deletedAt) throw bad('You can’t star that.');
+      const title = meta.type === 'dm' ? meta.names?.[otherOf(meta, me.email)] || 'Chat' : meta.title || 'Chat';
+      await put({ PK: `STAR#${me.email}`, SK: sk, conv, id: message.id, at: message.createdAt, title, authorName: message.authorEmail === me.email ? 'You' : shownName(meta, message.authorEmail, message.authorName || ''), snippet: snippetOf(message.body || (message.poll ? `📊 ${message.poll.question}` : (message.attachments || []).map((a) => `📎 ${a.name}`).join(', '))) });
+    }
+    return { starred: body.on !== false };
   });
 
   route('POST', '/chat/{conv}/typing', async (me, { conv }) => {
@@ -1241,7 +1491,58 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     return { declined: true };
   }
 
-  return { publicCall };
+  // Drive, Notes and Connections (drive.mjs, connect.mjs) post into chats through this, with the same
+  // checks as the app: membership, blocking and admins-only groups.
+  async function postInto(me, conv, { body = '', files = [], via = '' }) {
+    let { meta } = await openConversation(me, conv);
+    if (!canSendInGroup(meta, me.email, me.globalRole)) throw new HttpError(403, 'Only admins can send messages to this group.');
+    if (meta.type === 'dm') {
+      const reason = postBlocked(meta, me.email, await eitherBlocked(me.email, otherOf(meta, me.email)));
+      if (reason) throw new HttpError(403, reason);
+    }
+    const attachments = [];
+    for (const f of files.slice(0, 10)) {
+      const key = `${attachmentPrefix(conv)}${randomUUID()}/${safeFilename(f.name)}`;
+      await s3.send(new CopyObjectCommand({ Bucket: bucket, Key: key, CopySource: `${bucket}/${f.key.split('/').map(encodeURIComponent).join('/')}` }));
+      attachments.push({ key, name: String(f.name).slice(0, 120), type: f.type || 'application/octet-stream', size: f.size });
+    }
+    const text = body ? tryClean(() => cleanMessage(body)) : '';
+    const message = await postMessage(me, conv, meta, { body: text, attachments, via });
+    return { id: message.id, conv };
+  }
+
+  // A chat message's file, for "Save to Drive".
+  async function attachmentOf(me, conv, id, at, index) {
+    await openConversation(me, conv);
+    const message = await openMessage(conv, id, at);
+    const a = (message.attachments || [])[Number(index) || 0];
+    if (!a || message.deletedAt) throw new HttpError(404, 'File not found.');
+    return a;
+  }
+
+  // Chats I can send to (for pickers in Drive and Notes).
+  async function chatTargets(me) {
+    const rows = await queryAll({ IndexName: 'GSI1', KeyConditionExpression: 'GSI1PK = :pk', ExpressionAttributeValues: { ':pk': `CHATUSER#${me.email}` } });
+    const out = [];
+    for (const m of await memberships(me.email)) out.push({ id: channelId(m.wsId), title: m.wsName || 'Team', type: 'ws' });
+    for (const row of rows) {
+      const meta = await get(`CHAT#${row.conv}`, 'META');
+      if (!meta || !canSendInGroup(meta, me.email, me.globalRole)) continue;
+      if (meta.type === 'dm' && requestState(meta, me.email) !== 'none') continue;
+      out.push({ id: row.conv, type: meta.type, title: meta.type === 'dm' ? meta.names?.[otherOf(meta, me.email)] || otherOf(meta, me.email) : meta.title, lastMessageAt: meta.lastMessageAt || '' });
+    }
+    return out.sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+  }
+
+  // A chat message's text and file names, for sharing to Slack and the like (connect.mjs).
+  async function messageFor(me, conv, id, at) {
+    const { meta } = await openConversation(me, conv);
+    const m = await openMessage(conv, id, at);
+    if (m.deletedAt || m.hiddenFor?.includes(me.email)) throw new HttpError(404, 'Message not found.');
+    return { body: m.poll ? `📊 ${m.poll.question}\n${m.poll.options.map((o) => `• ${o}`).join('\n')}` : m.body || '', authorName: m.authorEmail === me.email ? '' : shownName(meta, m.authorEmail, m.authorName || ''), files: (m.attachments || []).map((a) => ({ name: a.name })) };
+  }
+
+  return { publicCall, postInto, attachmentOf, chatTargets, messageFor };
 }
 
 export { channelId, validTimeZone };

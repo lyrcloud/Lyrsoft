@@ -603,6 +603,23 @@ Resources:
       Target: !Sub 'integrations/${LambdaIntegration}'
       AuthorizationType: NONE
 
+  # Lyr Drive public file links and Connections' incoming URLs (Slack, Teams, Google Chat, any app).
+  PublicDriveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /public/drive/{token}'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: NONE
+
+  PublicHookRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /public/hook/{token}'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: NONE
+
   UnsubscribeGetRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -671,7 +688,7 @@ Resources:
 
   Stage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: [ContactRoute, LyrbotRoute, UnsubscribeGetRoute, UnsubscribePostRoute, MarketingOpenRoute, MarketingClickRoute, MarketingUnsubscribeGetRoute, MarketingUnsubscribePostRoute, SubscribeGetRoute, SubscribePostRoute]
+    DependsOn: [ContactRoute, LyrbotRoute, PublicDriveRoute, PublicHookRoute, UnsubscribeGetRoute, UnsubscribePostRoute, MarketingOpenRoute, MarketingClickRoute, MarketingUnsubscribeGetRoute, MarketingUnsubscribePostRoute, SubscribeGetRoute, SubscribePostRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: '$default'

@@ -3,6 +3,7 @@
 // (lyrsoft.com/app/#/w/rTdTaUcI9YJo/marketing/forms); the contact form also files the enquiry on the Website leads
 // board and in the support@lyrsoft.com inbox (POST /public/contact).
 import { isLoggedIn, redirectToLogin } from './auth.js';
+import './referral.js';
 import { WORK_API_BASE } from './config.js';
 import { showAndroidAppBar } from './android-app.js';
 import { formatUsd, PLANS, priceCents } from './plans.js';

@@ -938,7 +938,7 @@ registerStartRoutes(route, {
 
 const showcase = registerShowcaseRoutes(route, { db: { get, put, del, queryAll }, HttpError, now, newId, isStaff, countUse: (key, period) => countUse(key, period) });
 
-const billing = registerBillingRoutes(route, { db: { get, put, queryAll, update: (params) => ddb.send(new UpdateCommand({ TableName: TABLE, ...params })) }, HttpError, openWorkspace, now, newId, siteUrl: SITE_URL, superAdminEmail: SUPER_ADMIN_EMAIL.toLowerCase() });
+const billing = registerBillingRoutes(route, { db: { get, put, queryAll, update: (params) => ddb.send(new UpdateCommand({ TableName: TABLE, ...params })) }, HttpError, openWorkspace, now, newId, siteUrl: SITE_URL, superAdminEmail: SUPER_ADMIN_EMAIL.toLowerCase(), affiliates: { ddb, table: process.env.AFFILIATES_TABLE_NAME } });
 
 const adRevenue = registerAdsRoutes(route, { db: { get, put, del, queryAll, putMany, deleteKeys }, HttpError, openWorkspace, now, getAppSecret: () => getAppSecret() });
 

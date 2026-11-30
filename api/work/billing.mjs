@@ -11,8 +11,11 @@
 //   WS#<ws>        PLAN              { plan, period, paidThrough, updatedAt, lastOrder }
 //   WS#<ws>        BILLORD#<id>      an order: plan, period, amountCents, status pending|paid|failed, paymentId
 //   BILLORD#<id>   META              { wsId } so a callback finds its workspace
+// A paid order by someone referred through a Lyr affiliate link earns that affiliate a commission in the
+// shared lyr-affiliates table (affiliate-ledger.mjs, a copy of Lyrcloud's).
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { currentPlan, extendPaidThrough, FEATURE_NAMES, FEATURE_PLAN, featureAccess, PERIODS, paidPlan, planById, PLANS, priceCents } from '../../lyrsoft/plans.js';
+import { recordSale } from './affiliate-ledger.mjs';
 import * as lyrpay from './lyrpay.mjs';
 import { ID_RE } from './model.mjs';
 
@@ -32,7 +35,7 @@ async function getKeys() {
   return keysCache;
 }
 
-export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now, newId, siteUrl, superAdminEmail = '' }) {
+export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now, newId, siteUrl, superAdminEmail = '', affiliates = {} }) {
   const { get, put, queryAll, update } = db;
 
   const orderOut = ({ PK, SK, ...o }) => o;
@@ -66,6 +69,13 @@ export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now
     // Switching plans starts the new one today; renewing the same plan adds on.
     const from = active.active && active.plan === order.plan ? active.paidThrough : null;
     await put({ ...(row || {}), PK: `WS#${order.wsId}`, SK: 'PLAN', plan: order.plan, period: order.period, paidThrough: extendPaidThrough(from, order.period), updatedAt: at, lastOrder: order.id });
+    // The person who paid is the customer an affiliate may have referred (orders before this have no createdById).
+    if (order.createdById) {
+      await recordSale(affiliates.ddb, affiliates.table, {
+        source: 'lyrsoft-plan', orderId: order.id, customerId: order.createdById, saleCents: order.amountCents, paidAt: at,
+        description: `Lyrsoft ${planById(order.plan)?.name || order.plan} plan, ${order.period === 'year' ? '1 year' : '1 month'}`,
+      });
+    }
     return true;
   }
 
@@ -151,7 +161,7 @@ export function registerBillingRoutes(route, { db, HttpError, openWorkspace, now
       if (error instanceof lyrpay.LyrpayError) throw new HttpError(502, `Lyrpay: ${error.message}`);
       throw error;
     }
-    await put({ PK: `WS#${ws}`, SK: `BILLORD#${id}`, id, wsId: ws, plan: plan.id, period, amountCents, status: 'pending', paymentId: payment.id, createdAt: at, createdBy: me.email });
+    await put({ PK: `WS#${ws}`, SK: `BILLORD#${id}`, id, wsId: ws, plan: plan.id, period, amountCents, status: 'pending', paymentId: payment.id, createdAt: at, createdBy: me.email, createdById: me.userId });
     await put({ PK: `BILLORD#${id}`, SK: 'META', wsId: ws });
     return [201, { url: payment.url, orderId: id }];
   });

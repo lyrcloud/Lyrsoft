@@ -20,6 +20,7 @@ import { avatarHtml } from './avatar.js';
 import { WORK_API_BASE } from './config.js';
 import { createMail } from './mail.js';
 import { showSignIn } from './signin.js';
+import { claimReferral } from './referral.js';
 
 const app = document.getElementById('app');
 const SIGN_IN_RETRY_KEY = 'lyrsoft.signin.retry_at';
@@ -139,6 +140,7 @@ function parseRoute() {
 
 let route = parseRoute();
 const go = (hash) => {
+  if (/^https:\/\//.test(hash)) { location.href = hash; return; } // another Lyr site (Affiliates & partners)
   if (location.hash === hash) load();
   else location.hash = hash;
 };
@@ -176,6 +178,7 @@ function paletteTargets() {
     { group: 'Pages', label: 'Meetings', icon: '📹', href: '#/meetings' },
     { group: 'Pages', label: 'Contacts', icon: '📇', href: '#/contacts' },
     { group: 'Pages', label: 'My profile', icon: '👤', href: '#/profile' },
+    { group: 'Pages', label: 'Affiliates & partners (earn from referrals)', icon: '🤝', href: 'https://www.lyrcloud.com/dash/#/affiliate' },
   ];
   if (me.globalRole !== 'user') out.push({ group: 'Pages', label: 'Admin console', icon: '🛡', href: '#/admin' });
   const current = state.ws?.workspace.id;
@@ -207,7 +210,11 @@ async function load() {
   const seq = ++loadSeq;
   state.error = '';
   try {
-    if (!state.me) state.me = await api('GET', '/me');
+    if (!state.me) {
+      state.me = await api('GET', '/me');
+      // Came from a Lyr affiliate's ?ref= link: count the new account for them (Lyrcloud's account API).
+      claimReferral(authFetch, 'lyrsoft').then((done) => done?.referred && toast(`Welcome! You joined through ${done.by}’s link.`));
+    }
     if (route.ws && state.ws?.workspace.id !== route.ws) {
       state.ws = null;
       state.board = null;

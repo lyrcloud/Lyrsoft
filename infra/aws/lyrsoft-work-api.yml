@@ -19,6 +19,10 @@ Parameters:
     Type: String
     Default: lyrcloud-users
     Description: Lyrcloud account profiles; read for the global admin role.
+  AffiliatesTableName:
+    Type: String
+    Default: lyr-affiliates
+    Description: The Lyr affiliate table (Lyrcloud account API stack); paid plans by referred customers earn commissions there.
   SuperAdminEmail:
     Type: String
     Default: lyrclouds@gmail.com
@@ -145,6 +149,10 @@ Resources:
               - Effect: Allow
                 Action: dynamodb:GetItem
                 Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AccountsTableName}'
+              # Lyr affiliate commissions on Lyrsoft plans (api/work/affiliate-ledger.mjs).
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AffiliatesTableName}'
         - PolicyName: MailAccess
           PolicyDocument:
             Version: '2012-10-17'
@@ -234,6 +242,7 @@ Resources:
         Variables:
           TABLE_NAME: !Ref WorkTable
           ACCOUNTS_TABLE_NAME: !Ref AccountsTableName
+          AFFILIATES_TABLE_NAME: !Ref AffiliatesTableName
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail
           MAIL_BUCKET: !Ref MailBucket
           MAIL_DOMAINS: !Join [',', !Ref MailDomains]

@@ -9200,3 +9200,22 @@ body.cam-open {
   min-width: 0;
   accent-color: #25d366;
 }
+
+/* An official account's logo beside its messages (Lyr Chat official chats) */
+.avatar.small.cv-official-av {
+  overflow: hidden;
+  padding: 0;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+.avatar.small.cv-official-av:empty {
+  background: transparent;
+  box-shadow: none;
+}
+
+.avatar.small.cv-official-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

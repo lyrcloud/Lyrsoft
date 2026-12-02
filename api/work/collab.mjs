@@ -825,6 +825,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         label: meta.request?.label || '',
         support: Boolean(meta.request?.support),
         official: officialOf(meta)?.id || null,
+        officialLogo: officialOf(meta)?.logo || null,
         blocked,
         canDelete: canDeleteConversation({ ...meta, type }, me.email, me.globalRole) || (type === 'group' && groupAdmins(meta).includes(me.email)),
         description: meta.description || '',
@@ -839,7 +840,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         prefs: { muted: isMuted(prefs) ? prefs.muted : null, archived: Boolean(prefs.archived), pinned: Boolean(prefs.pinned) },
         canCall: type === 'group' || (type === 'dm' && canCall(meta, me.email, blocked || (await blockedBy(other, me.email)))),
       },
-      messages: (await Promise.all(messages.map((m) => messageOut(m, me, nameOf, { starred, groupAdmin })))).map((m) => (supportAccount(meta) && m.authorEmail === supportAccount(meta) && me.email !== m.authorEmail ? { ...m, authorName: supportName(meta) } : m)),
+      messages: (await Promise.all(messages.map((m) => messageOut(m, me, nameOf, { starred, groupAdmin })))).map((m) => (supportAccount(meta) && m.authorEmail === supportAccount(meta) && me.email !== m.authorEmail ? { ...m, authorName: supportName(meta), official: Boolean(officialOf(meta)) || undefined } : m)),
       typing,
       // No read receipts or "active" until a request is accepted.
       reads: request === 'none' ? reads : {},

@@ -292,7 +292,9 @@ export class ConversationView {
         const bigEmoji = !m.deleted && m.kind === 'text' && !m.attachments.length && !m.replyTo && /^(\p{Extended_Pictographic}|️|‍|\s){1,8}$/u.test(m.body || '');
         return `${divider}
           <div class="chat-msg${mine ? ' mine' : ''}${continued ? ' continued' : ''}" id="cv-${esc(m.id)}" data-id="${esc(m.id)}">
-            ${mine ? '' : `<span class="avatar small" title="${esc(m.authorEmail)}">${continued ? '' : initial(m.authorName || m.authorEmail)}</span>`}
+            ${mine ? '' : m.official && this.conversation?.officialLogo
+              ? `<span class="avatar small cv-official-av" title="${esc(m.authorName)}">${continued ? '' : `<img src="${esc(this.conversation.officialLogo)}" alt="" />`}</span>`
+              : `<span class="avatar small" title="${esc(m.authorEmail)}">${continued ? '' : initial(m.authorName || m.authorEmail)}</span>`}
             <div class="cv-bubble-wrap">
               ${!mine && !continued && this.conversation?.type !== 'dm' ? `<span class="chat-author">${esc(m.authorName || m.authorEmail)}</span>` : ''}
               <div class="cv-line">

@@ -22,6 +22,13 @@ public class LyrAppPlugin extends Plugin {
     @Override
     public void load() {
         instance = this;
+        // A headset came or went mid-call: the call screen updates its Speaker button.
+        CallAudio.listener = (route, speaker) -> {
+            JSObject data = new JSObject();
+            data.put("route", route);
+            data.put("speaker", speaker);
+            notifyListeners("audioRoute", data);
+        };
     }
 
     static void hangup() {

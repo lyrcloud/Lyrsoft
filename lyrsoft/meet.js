@@ -166,6 +166,7 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
       .then((info) => Boolean(info?.callAudio))
       .catch(() => false));
   let hangupListener = null;
+  let routeListener = null;
 
   const FINAL_CODES = new Set([1, 2, 3, 4, 5, 21, 22]); // left, joined elsewhere, rejected, full, meeting ended, nobody there, removed
   const REJOIN_WAITS = [1000, 2500, 5000, 8000, 12000];
@@ -763,6 +764,14 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         if (call) Object.assign(call, { route: r?.route || null, speaker: Boolean(r?.speaker), native: true });
       } catch {}
       if (!hangupListener) hangupListener = app.addListener?.('hangup', () => leaveCall());
+      if (!routeListener) {
+        routeListener = app.addListener?.('audioRoute', (r) => {
+          if (!call?.native) return;
+          Object.assign(call, { route: r?.route || null, speaker: Boolean(r?.speaker) });
+          toast(r?.route === 'bluetooth' ? 'Bluetooth' : r?.route === 'headset' ? 'Headset' : r?.speaker ? 'Speaker' : 'Earpiece');
+          renderCall();
+        });
+      }
     } else if (call.speaker) {
       // Browsers: a video call starts on the loudspeaker where the browser can choose it.
       call.speaker = false;

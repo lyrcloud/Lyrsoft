@@ -1,7 +1,7 @@
 // Builds lyrsoft.com (lyrsoft/) into dist-lyrsoft/: the company website at /, the Lyrsoft Work app at /app/
 // and Lyr Chat at /chat/ (its service worker, lyrchat-sw.js, is served unhashed as /chat/sw.js).
 // Assets go under /assets/<content hash>/ so they can be cached forever.
-// The Cognito helpers (src/auth.js, src/cognito.js) are copied alongside, and config.js carries the API URL
+// The Cognito helpers (src/auth.js, src/cognito.js, src/pow.js) are copied alongside, and config.js carries the API URL
 // from LYRSOFT_API_BASE (set by scripts/deploy-lyrsoft.sh from the lyrsoft-work-api stack) and the optional
 // LYRSOFT_GOOGLE_CLIENT_ID for importing from Google Contacts.
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ for (const name of await readdir('lyrsoft')) {
 }
 files.set('auth.js', await readFile('src/auth.js'));
 files.set('cognito.js', await readFile('src/cognito.js'));
+files.set('pow.js', await readFile('src/pow.js')); // cognito.js imports it
 // LYRSOFT_GOOGLE_CLIENT_ID: a Google OAuth web client (People API, lyrsoft.com as a JavaScript origin)
 // that lets Contacts import straight from Google; without it the app explains Google's own export.
 const googleClientId = process.env.LYRSOFT_GOOGLE_CLIENT_ID || '';

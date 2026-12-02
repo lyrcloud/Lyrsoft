@@ -2,6 +2,8 @@
 // browser (these operations need no AWS signature). Cognito emails the verification and password
 // reset codes itself. Google still goes through the Hosted UI (src/auth.js). Copied from the Lyrcloud
 // repo (src/cognito.js); keep the two copies in step.
+import { signUpProof } from './pow.js';
+
 const REGION = 'us-east-1';
 const ENDPOINT = `https://cognito-idp.${REGION}.amazonaws.com/`;
 
@@ -35,6 +37,8 @@ function friendly(type, message) {
     return 'Email or password is incorrect.';
   }
   if (type === 'InvalidParameterException' && /phone/i.test(message)) return message;
+  // A trigger's refusal arrives as "PreSignUp failed with error <its message>."
+  if (type === 'UserLambdaValidationException') return String(message || '').replace(/^\w+ failed with error /, '').replace(/\.\.$/, '.') || 'Something went wrong. Please try again.';
   return FRIENDLY[type] || message || 'Something went wrong. Please try again.';
 }
 
@@ -60,12 +64,14 @@ async function call(action, body) {
 // Accounts are keyed by their email, lower-cased so "Ada@x.com" and "ada@x.com" are one account.
 export const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
 
-export const signUp = (clientId, { email, password, name }) =>
+// Sign-ups carry a proof of work (src/pow.js) that the pool's pre sign-up trigger checks.
+export const signUp = async (clientId, { email, password, name }) =>
   call('SignUp', {
     ClientId: clientId,
     Username: normalizeEmail(email),
     Password: password,
     UserAttributes: [{ Name: 'email', Value: normalizeEmail(email) }, ...(name ? [{ Name: 'name', Value: name }] : [])],
+    ValidationData: await signUpProof(normalizeEmail(email)),
   });
 
 export const confirmSignUp = (clientId, email, code) =>

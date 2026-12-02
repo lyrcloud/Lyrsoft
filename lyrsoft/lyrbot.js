@@ -87,9 +87,10 @@ import { WORK_API_BASE } from './config.js';
       </form>
       <div class="lyrbot-contact">
         <span>Prefer a person?</span>
+        <a class="lyrbot-lyrchat" href="/chat/#/new?to=support&site=lyrsoft" target="_blank" rel="noopener">💬 Official Lyrsoft on Lyr Chat</a>
+        ${/android/i.test(navigator.userAgent) && !/LyrChatApp/.test(navigator.userAgent) ? '<a class="lyrbot-lyrchat" href="/download/lyrchat.apk" download="LyrChat.apk">📱 Get the Lyr Chat app</a>' : ''}
         <a class="lyrbot-whatsapp" href="${WHATSAPP_URL}" target="_blank" rel="noopener">${WHATSAPP_ICON} WhatsApp ${WHATSAPP_LABEL}</a>
         <a class="lyrbot-email" href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a>
-        <a class="lyrbot-lyrchat" href="/chat/#/new?to=support&site=Lyrsoft" target="_blank" rel="noopener">💬 Lyr Chat</a>
       </div>
     </section>`;
   document.body.appendChild(root);

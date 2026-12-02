@@ -23,6 +23,8 @@ import { createMeetings } from './meet.js';
 import { showSignIn } from './signin.js';
 import { APK_URL, inApp, isAndroid, showAndroidAppBar } from './android-app.js';
 import { lyrbotAvatar, lyrbotSnippet, mountLyrbot } from './lyrchat-bot.js';
+// Remembers a Lyr affiliate's ?ref= code on load; claimed for the account once signed in.
+import { claimReferral } from './referral.js';
 
 const TOKENS_KEY = 'lyrcloud.auth.tokens';
 const KEEP_KEY = 'lyrchat.tokens';
@@ -31,8 +33,11 @@ const POLL_RING_MS = 3000;
 const POLL_CALL_MS = 2000;
 const RING_MS = 45_000;
 const DROP_GRACE_MS = 25_000; // how long a one-to-one call waits for someone whose connection dropped
-const INVITE_URL = `${location.origin}/chat/`;
-const INVITE_TEXT = `Let’s chat on Lyr Chat, free messages and calls: ${INVITE_URL}`;
+// The invite link carries my Lyr affiliate code once it's loaded (loadAffiliate), so people who join
+// through it count as my referrals, and I earn when they buy Lyrsoft plans.
+let INVITE_URL = `${location.origin}/chat/`;
+let INVITE_TEXT = `Let’s chat on Lyr Chat, free messages and calls: ${INVITE_URL}`;
+const AFFILIATE_DASHBOARD = 'https://www.lyrcloud.com/dash/#/affiliate';
 
 // ------------------------------------------------------------------ helpers
 
@@ -748,15 +753,20 @@ function renderSide() {
   side.innerHTML = body() + tabs();
 }
 
+// Official accounts (one per Lyr project) wear a verified mark, like a verified business on WhatsApp.
+const VERIFIED = '<i class="lc-verified" title="Official account" aria-label="Official account"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m12 1.5 2.6 1.9 3.2-.1 1 3 2.6 1.9-1 3.1 1 3.1-2.6 1.9-1 3-3.2-.1L12 22.5l-2.6-1.9-3.2.1-1-3-2.6-1.9 1-3.1-1-3.1 2.6-1.9 1-3 3.2.1z"/><path d="m8 12.2 2.7 2.7L16.2 9.4" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></i>';
+const officialAvatar = (name) => `<span class="avatar lc-av lc-official-av" aria-hidden="true">${initial(name)}</span>`;
+
 function convRow(c) {
   const icon = c.type === 'group' ? '👥' : c.type === 'ws' ? '🏢' : '';
   const name = c.title || 'Chat';
-  const avatar = icon ? `<span class="avatar lc-av group" aria-hidden="true">${icon}</span>` : avatarHtml({ name }, 'avatar lc-av');
+  const visitorSide = c.official && c.request !== 'incoming' && !c.with;
+  const avatar = icon ? `<span class="avatar lc-av group" aria-hidden="true">${icon}</span>` : visitorSide ? officialAvatar(name) : avatarHtml({ name }, 'avatar lc-av');
   const active = c.type === 'dm' && c.activeAt && Date.now() - Date.parse(c.activeAt) < 2 * 60_000;
   const current = S.route.conv === c.id;
   return `<a class="lc-row${c.unread ? ' unread' : ''}${current ? ' current' : ''}" href="#/chat/${encodeURIComponent(c.id)}">
     <span class="lc-av-wrap">${avatar}${active ? '<i class="lc-online" title="Active now"></i>' : ''}</span>
-    <span class="lc-row-main"><b>${esc(name)}</b><small>${c.request === 'outgoing' ? '⏳ Request sent · ' : ''}${c.blocked ? '🚫 Blocked · ' : ''}${esc(c.lastSnippet || (c.type === 'ws' ? 'Team channel' : 'No messages yet'))}</small></span>
+    <span class="lc-row-main"><b>${esc(name)}${visitorSide ? VERIFIED : ''}</b><small>${c.request === 'outgoing' && !c.official ? '⏳ Request sent · ' : ''}${c.blocked ? '🚫 Blocked · ' : ''}${esc(c.lastSnippet || (c.type === 'ws' ? 'Team channel' : 'No messages yet'))}</small></span>
     <span class="lc-row-side"><small>${esc(timeOf(c.lastMessageAt))}</small><span class="lc-row-flags">${c.muted ? '<i class="lc-flag" title="Muted" aria-label="Muted">🔕</i>' : ''}${c.pinned ? '<i class="lc-flag" title="Pinned" aria-label="Pinned">📌</i>' : ''}${c.unread ? `<i class="lc-dot${c.muted ? ' soft' : ''}" aria-label="Unread"></i>` : ''}</span></span>
   </a>`;
 }
@@ -857,10 +867,59 @@ function newChatHtml() {
     ${inviteRow}
     <a class="lc-row" href="#/group"><span class="avatar lc-av group" aria-hidden="true">👥</span><span class="lc-row-main"><b>New group</b><small>Chat and call with several people</small></span></a>
     <div class="lc-list">
+      ${officialHtml(q)}
       ${coworkers.length ? `<h2 class="lc-section">People you work with</h2>${coworkers.map((p) => `<button class="lc-row" data-act="dm" data-to="${esc(p.email)}">${avatarHtml(p, 'avatar lc-av')}<span class="lc-row-main"><b>${esc(p.name || p.email)}</b><small>${esc(p.email)}</small></span></button>`).join('')}` : ''}
       <h2 class="lc-section">Your contacts on Lyr Chat</h2>
       ${S.book === null ? '<p class="loading">Loading your contacts…</p>' : book.length ? book.slice(0, 300).map(contactRow).join('') : `<p class="lc-note">${S.matches.size ? 'No contacts match.' : 'None of your contacts are on Lyr Chat yet.'} <a href="#/contacts">All contacts</a></p>`}
     </div>`;
+}
+
+// Official accounts: chat with any Lyr project's team. The list comes from GET /chat/official.
+function officialHtml(q = '') {
+  const list = (S.official || []).filter((a) => !q || a.name.toLowerCase().includes(q) || a.about.toLowerCase().includes(q));
+  if (!list.length) return '';
+  return `<h2 class="lc-section">Official accounts</h2>${list
+    .map((a) => `<a class="lc-row" href="#/new?to=support&site=${encodeURIComponent(a.id)}">${officialAvatar(a.name)}<span class="lc-row-main"><b>${esc(a.name)}${VERIFIED}</b><small>${esc(a.about)}</small></span></a>`)
+    .join('')}`;
+}
+
+async function loadOfficial() {
+  try {
+    S.official = (await api('GET', '/chat/official')).accounts;
+    if (S.route.view === 'new') renderSide();
+  } catch {}
+}
+
+// My Lyr affiliate code (Lyrcloud's account API): the invite link and Settings → Invite & earn use it.
+async function loadAffiliate() {
+  try {
+    const res = await authFetch('/affiliate');
+    const data = res.ok ? await res.json() : null;
+    if (!data?.code) throw new Error('no code');
+    S.affiliate = { code: data.code, joined: data.referrals?.count || 0, available: data.balances?.available ?? null, currency: data.currency || 'USD' };
+    INVITE_URL = `${location.origin}/chat/?ref=${encodeURIComponent(data.code)}`;
+    INVITE_TEXT = `Let’s chat on Lyr Chat, free messages and calls: ${INVITE_URL}`;
+    if (S.route.view === 'settings') renderSide();
+  } catch {
+    // The account API isn't reachable right now: the plain invite link still works.
+    S.affiliate = { code: null };
+    if (S.route.view === 'settings') renderSide();
+  }
+}
+
+function affiliateHtml() {
+  const a = S.affiliate;
+  if (!a) return '<section class="lc-card"><h2>Invite &amp; earn</h2><p class="muted">Loading your invite link…</p></section>';
+  if (!a.code) {
+    return `<section class="lc-card lc-affiliate"><h2>Invite friends</h2><div class="lc-aff-link"><input readonly value="${esc(INVITE_URL)}" aria-label="Invite link" /><button class="btn small primary" data-act="aff-copy">Copy</button></div>
+      <p class="muted">Your affiliate link (to earn from people you invite) couldn’t load just now. <a href="${AFFILIATE_DASHBOARD}" target="_blank" rel="noopener">Affiliate dashboard ↗</a></p></section>`;
+  }
+  return `<section class="lc-card lc-affiliate"><h2>Invite &amp; earn</h2>
+    <p>Your Lyr Chat link. Friends who join through it count as your referrals, and you earn a commission when they buy Lyrsoft plans.</p>
+    <div class="lc-aff-link"><input readonly value="${esc(INVITE_URL)}" aria-label="Your invite link" /><button class="btn small primary" data-act="aff-copy">Copy</button></div>
+    <div class="lc-invite-buttons"><a class="btn small" href="https://wa.me/?text=${encodeURIComponent(INVITE_TEXT)}" target="_blank" rel="noopener">🟢 WhatsApp</a><button class="btn small" data-act="share-invite">↗ Share</button></div>
+    <p class="muted">${a.joined} ${a.joined === 1 ? 'person has' : 'people have'} joined through your link · code <b>${esc(a.code)}</b> · <a href="${AFFILIATE_DASHBOARD}" target="_blank" rel="noopener">Earnings &amp; payouts ↗</a></p>
+  </section>`;
 }
 
 // ---------------------------------------------------------------- Contacts tab
@@ -1051,6 +1110,7 @@ function settingsHtml() {
     <div class="lc-settings">
       <section class="lc-card lc-me">${avatarHtml({ name: me.name, email: me.email, avatar: profile.avatar }, 'avatar lc-av big')}<div><b>${esc(me.name || me.email)}</b><small>${esc(me.email)}</small><small>${profile.phoneVerified ? `📱 ${esc(profile.phone)} · people can find you by this number` : '📱 <a href="/app/#/profile" target="_blank" rel="noopener">Verify your mobile number</a> so people can find you by it'}</small></div></section>
       <section class="lc-card"><h2>Notifications</h2>${pushRow}</section>
+      ${affiliateHtml()}
       <section class="lc-card lc-sounds"><h2>Sounds</h2>
         ${[['ring', 'Ringtone', RINGTONES], ['tone', 'Message tone', MESSAGE_TONES]].map(([kind, label, list]) => `<label class="lc-sound"><span>${label}</span>
           <select data-sound="${kind}">${list.map(([id, name]) => `<option value="${id}"${sounds.get(kind) === id ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
@@ -1084,6 +1144,8 @@ function convInfo(id) {
     request: conversation?.request || listed?.request || 'none',
     blocked: conversation?.blocked ?? listed?.blocked ?? false,
     support: Boolean(conversation?.support),
+    official: conversation?.official || listed?.official || null,
+    with: listed?.with ?? null,
     label: conversation?.label || '',
     canCall: conversation ? conversation.canCall : ['dm', 'group'].includes(type) && (listed?.request || 'none') === 'none',
     members: conversation?.members?.length || listed?.memberCount || 0,
@@ -1099,7 +1161,8 @@ function convHeadHtml(id) {
   const c = convInfo(id);
   const view = views.get(id);
   const sub = c.type === 'group' ? `${c.members} members${c.isAdmin ? ' · you’re an admin' : ''}` : c.type === 'ws' ? 'Team channel' : view?.activeText() || '';
-  const avatar = c.type === 'group' ? '<span class="avatar lc-av group" aria-hidden="true">👥</span>' : c.type === 'ws' ? '<span class="avatar lc-av group" aria-hidden="true">🏢</span>' : avatarHtml({ name: c.title }, 'avatar lc-av');
+  const visitorSide = c.official && c.request !== 'incoming' && !c.with;
+  const avatar = c.type === 'group' ? '<span class="avatar lc-av group" aria-hidden="true">👥</span>' : c.type === 'ws' ? '<span class="avatar lc-av group" aria-hidden="true">🏢</span>' : visitorSide ? officialAvatar(c.title) : avatarHtml({ name: c.title }, 'avatar lc-av');
   const callButtons = ['dm', 'group'].includes(c.type)
     ? `<button class="lc-icon" data-act="call" data-conv="${esc(id)}" data-video="0"${c.canCall ? '' : ' disabled'} title="${c.canCall ? 'Voice call' : 'Calls work once they accept your request'}" aria-label="Voice call">${icon('phone')}</button><button class="lc-icon" data-act="call" data-conv="${esc(id)}" data-video="1"${c.canCall ? '' : ' disabled'} title="${c.canCall ? 'Video call' : 'Calls work once they accept your request'}" aria-label="Video call">${icon('video')}</button>`
     : '';
@@ -1116,7 +1179,7 @@ function convHeadHtml(id) {
         <a href="/app/#/chat/${encodeURIComponent(id)}" target="_blank" rel="noopener">Open in Lyrsoft Work</a>
       </div>`
     : '';
-  const title = c.type === 'group' ? `<button class="lc-conv-title lc-title-btn" data-act="group-info" data-conv="${esc(id)}" title="Group info"><b>${esc(c.title)}</b><small>${esc(sub)}</small></button>` : `<div class="lc-conv-title"><b>${esc(c.title)}</b><small>${esc(sub)}</small></div>`;
+  const title = c.type === 'group' ? `<button class="lc-conv-title lc-title-btn" data-act="group-info" data-conv="${esc(id)}" title="Group info"><b>${esc(c.title)}</b><small>${esc(sub)}</small></button>` : `<div class="lc-conv-title"><b>${esc(c.title)}${visitorSide ? VERIFIED : ''}</b><small>${esc(visitorSide ? 'Official account' : sub)}</small></div>`;
   return `<a class="lc-icon lc-back" href="#/" aria-label="Back">${icon('back')}</a>${avatar}${title}
     <div class="lc-head-actions">${callButtons}<button class="lc-icon" data-act="menu" aria-label="More">${icon('more')}</button>${menu}</div>`;
 }
@@ -1125,10 +1188,15 @@ function requestBarHtml(id) {
   const c = convInfo(id);
   if (c.blocked) return `<div class="lc-request">You blocked ${esc(c.title)}. They can’t message or call you here. <button class="btn small" data-act="unblock" data-conv="${esc(id)}">Unblock</button></div>`;
   if (c.request === 'incoming' && c.support) {
-    return `<div class="lc-request"><p><b>${esc(c.title)}</b> wrote to Lyrsoft Support from ${esc(c.label || 'a Lyr site')}. Reply to help them. They see you as Lyrsoft Support, never your email.</p>
+    const as = c.official ? `the official ${c.label} account` : 'Lyrsoft Support';
+    return `<div class="lc-request"><p><b>${esc(c.title.split(' · ')[0])}</b> wrote to ${esc(as)}${c.official ? '' : ` from ${esc(c.label || 'a Lyr site')}`}. Reply to help them. They see you as ${esc(c.official ? c.label : 'Lyrsoft Support')}, never your email.</p>
       <div class="lc-request-buttons"><button class="btn primary small" data-act="accept" data-conv="${esc(id)}">Accept</button><button class="btn small" data-act="delete-request" data-conv="${esc(id)}">Delete</button><button class="btn small" data-act="block" data-conv="${esc(id)}">Block</button></div></div>`;
   }
-  if (c.request === 'outgoing' && c.support) return `<div class="lc-request muted">💬 You’re chatting with Lyrsoft Support. We usually reply within a few hours; you’ll get a notification.</div>`;
+  if (c.request === 'outgoing' && c.support) {
+    const who = c.official ? `the official ${c.title} account` : 'Lyrsoft Support';
+    const getApp = !inApp() ? ` <a class="btn small primary" href="${APK_URL}" download="LyrChat.apk">📱 Get the Lyr Chat app</a>` : '';
+    return `<div class="lc-request muted">💬 You’re chatting with ${esc(who)}. We usually reply within a few hours; you’ll get a notification.${getApp}</div>`;
+  }
   if (c.request === 'incoming') {
     return `<div class="lc-request"><p><b>${esc(c.title)}</b> isn’t in your workspaces and wants to chat. Accepting (or replying) lets them see your email and call you.</p>
       <div class="lc-request-buttons"><button class="btn primary small" data-act="accept" data-conv="${esc(id)}">Accept</button><button class="btn small" data-act="delete-request" data-conv="${esc(id)}">Delete</button><button class="btn small" data-act="block" data-conv="${esc(id)}">Block</button><button class="btn small ghost danger" data-act="report" data-conv="${esc(id)}">Report</button></div></div>`;
@@ -1402,7 +1470,7 @@ async function route() {
   if (view === 'new' && S.route.params.get('to') === 'support') {
     // From Lyrbot's "Lyr Chat" button on a Lyr site: straight into a chat with Lyrsoft Support.
     try {
-      const dm = await api('POST', '/chat/dm', { support: S.route.params.get('site') || 'Lyrsoft' });
+      const dm = await api('POST', '/chat/dm', { support: S.route.params.get('site') || 'Lyrsoft', app: Boolean(Native) });
       await refreshList();
       return go(`#/chat/${encodeURIComponent(dm.id)}`);
     } catch (error) {
@@ -1480,6 +1548,14 @@ const actions = {
   'invite-contact': (t) => {
     const c = S.book?.find((x) => x.id === t.dataset.id);
     if (c) inviteDialog(c);
+  },
+  'aff-copy': async () => {
+    try {
+      await navigator.clipboard.writeText(INVITE_URL);
+      toast('Invite link copied');
+    } catch {
+      window.prompt('Copy your invite link:', INVITE_URL);
+    }
   },
   'share-invite': async () => {
     try {
@@ -1820,6 +1896,11 @@ async function start() {
   keepTokens();
   await refreshList();
   loadBook();
+  loadOfficial();
+  // Joined through someone's Lyr Chat invite link: count it for them, then get my own link.
+  claimReferral(authFetch, 'lyrsoft')
+    .then((done) => done?.referred && toast(`Welcome! You joined through ${done.by}’s link.`))
+    .finally(loadAffiliate);
   if (Native) enableNativePush(false).then(() => S.route.view === 'settings' && renderSide());
   else {
     S.push = !('PushManager' in window) || !('Notification' in window) ? 'unsupported' : Notification.permission;

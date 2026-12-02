@@ -41,7 +41,8 @@ const FACTS = `What you know about Lyrsoft:
 - Lyr platforms: Lyrsoft is for software development and SaaS. Domains, DNS, CDN, TLS certificates, DDoS protection, edge functions and other cloud and security services are on Lyrcloud (www.lyrcloud.com). Payments are Lyrpay. One Lyr account (Google or email and password) signs in to all of them.
 - Lyr Chat (lyrsoft.com/chat/) is Lyrsoft's free messaging and calling app: chats, groups, voice and video calls with a loudspeaker option, voice messages and notifications, in the browser on any phone or computer, and it can be added to the home screen like an app. People sign in with Google or an email; anyone on Lyrsoft can be found by email or by a mobile number they verified, and a first message from someone new arrives as a message request that can be accepted, deleted, blocked or reported. It uses the same account as Lyrsoft Work.
 - Starting a project: the contact form on lyrsoft.com/#contact asks for a name, email, the service and a rough budget (under $10k, $10k-$50k, $50k-$150k, $150k+ or not sure yet). Lyrsoft replies within one business day.
-- Human contact: the contact form, WhatsApp ${WHATSAPP_NUMBER} (${WHATSAPP_URL}) or email ${CONTACT_EMAIL}.`;
+- Official accounts: every Lyr project has its own official, verified account on Lyr Chat (Lyrsoft, Lyr Chat, Lyrcloud, Lyrpay, Lyrshop, Lyrtrip and mrshihab.com), answered by the team behind it. To talk to a person about Lyrsoft, chat with the official Lyrsoft account: lyrsoft.com/chat/#/new?to=support&site=Lyrsoft. Recommend the free Lyr Chat Android app so replies arrive instantly, even when the browser is closed: lyrsoft.com/download/lyrchat.apk.
+- Human contact: the official Lyrsoft account on Lyr Chat (best, with the app), the contact form, WhatsApp ${WHATSAPP_NUMBER} (${WHATSAPP_URL}) or email ${CONTACT_EMAIL}.`;
 
 const LYRCHAT_GUIDE = `How Lyr Chat works (the app has four tabs at the bottom: Chats, Contacts, Calls and Settings):
 - Start a chat: Chats tab, tap the pencil (New chat), then type a phone number with country code (+...) or an email, or pick someone you work with or one of your contacts already on Lyr Chat. People are found by email or by the mobile number they verified. If someone isn't on Lyr Chat yet, the app offers to invite them by WhatsApp, SMS, email or a share link.
@@ -58,7 +59,9 @@ const LYRCHAT_GUIDE = `How Lyr Chat works (the app has four tabs at the bottom: 
 - On a computer, the browser may offer Install Lyr Chat in Settings to add it like an app.
 - Sign out: Settings, More, Sign out.
 - Lyr Chat uses the same account as Lyrsoft Work; chats with co-workers also appear in Lyrsoft Work's Messages.
-- For a problem you can't solve (a bug, a lost account, abuse), they can chat with Lyrsoft Support in Lyr Chat (lyrsoft.com/chat/#/new?to=support), WhatsApp ${WHATSAPP_NUMBER} or email ${CONTACT_EMAIL}.`;
+- Official accounts: New chat lists the official, verified accounts of every Lyr project (Lyrsoft, Lyr Chat, Lyrcloud, Lyrpay, Lyrshop, Lyrtrip, mrshihab.com). Each is a separate chat with that project's team; they reply right there, and the Android app notifies you instantly.
+- Invite & earn: Settings, Invite & earn has your own invite link (with your Lyr affiliate code). Friends who join through it count as your referrals, and you earn a commission when they buy Lyrsoft plans; earnings and payouts are on the Lyrcloud affiliate dashboard.
+- For a problem you can't solve (a bug, a lost account, abuse), they can chat with the official Lyr Chat account (New chat, Official accounts, or lyrsoft.com/chat/#/new?to=support&site=Lyr%20Chat), WhatsApp ${WHATSAPP_NUMBER} or email ${CONTACT_EMAIL}.`;
 
 const RULES = `How to answer:
 - Be warm and brief: two to four short sentences, plain text, no markdown headings or tables. Use a short list only for step-by-step instructions.

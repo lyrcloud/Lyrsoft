@@ -1085,3 +1085,56 @@ body.lyrchat {
   font-weight: 600;
   text-align: right;
 }
+
+/* Official accounts (one per Lyr project): brand avatar and verified mark */
+.lc-official-av {
+  background: linear-gradient(135deg, #6247ea, #00c2ff) !important;
+  color: #fff !important;
+  font-weight: 800;
+}
+
+.lc-verified {
+  display: inline-grid;
+  place-items: center;
+  width: 1.05em;
+  height: 1.05em;
+  margin-left: 4px;
+  color: #1d9bf0;
+  font-style: normal;
+  vertical-align: -0.15em;
+}
+
+.lc-verified svg {
+  width: 100%;
+  height: 100%;
+}
+
+.lc-request .btn {
+  margin-left: 6px;
+}
+
+/* Settings: Invite & earn */
+.lc-aff-link {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.lc-aff-link input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.lc-affiliate .lc-invite-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}

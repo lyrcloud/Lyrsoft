@@ -263,3 +263,16 @@ test('chat prefs: mute for a while, archive, pin', () => {
   assert.deepEqual(cleanPrefs({ archived: true }, p, now), { ...p, archived: true });
   assert.throws(() => cleanPrefs({ muted: 'forever-ish' }), /Mute/);
 });
+
+test('official accounts: one per project, matched by site name, Lyrsoft by default', async () => {
+  const { officialAccount, officialOf, officialWelcome, OFFICIAL_ACCOUNTS, SUPPORT_SITES } = await import('./lyrchat-model.mjs');
+  for (const site of SUPPORT_SITES) assert.equal(officialAccount(site).site, site);
+  assert.equal(officialAccount('LYRSHOP').id, 'lyrshop');
+  assert.equal(officialAccount('mrshihab.com').name, 'mrshihab.com');
+  assert.equal(officialAccount('nope').id, 'lyrsoft');
+  assert.equal(new Set(OFFICIAL_ACCOUNTS.map((a) => a.id)).size, OFFICIAL_ACCOUNTS.length);
+  assert.equal(officialOf({ request: { support: true, official: 'lyrpay' } }).name, 'Lyrpay');
+  assert.equal(officialOf({ request: { support: true } }), null);
+  assert.match(officialWelcome(officialAccount('lyrtrip')), /official Lyrtrip account[\s\S]*lyrchat\.apk/);
+  assert.doesNotMatch(officialWelcome(officialAccount('lyrtrip'), true), /apk/);
+});

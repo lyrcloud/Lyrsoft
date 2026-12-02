@@ -44,7 +44,8 @@
 //   GET  /chat/blocked                          people I've blocked
 //   GET  /chat/address-book                     which of my Lyrsoft Contacts are on Lyrsoft (see matchAddressBook)
 //   POST /chat/dm                               { contactId } chat with someone from my Contacts
-//   POST /chat/dm                               { support: '<site>' } chat with Lyrsoft support (from Lyrbot on the Lyr sites)
+//   POST /chat/dm                               { support: '<site>', app? } chat with that project's official account (from Lyrbot on the Lyr sites)
+//   GET  /chat/official                         the official accounts (one per Lyr project)
 //   POST /calls                                 { conv, video } ring everyone in a DM or group
 //   GET  /calls                                 my call history       GET /calls/ringing   calls ringing for me
 //   GET  /calls/{id}                            status (the caller watches for answer / decline)
@@ -105,7 +106,10 @@ import {
   endCall,
   maskFor,
   maskJson,
-  supportSite,
+  officialAccount,
+  officialOf,
+  officialWelcome,
+  OFFICIAL_ACCOUNTS,
   messagePush,
   postBlocked,
   REPORT_MESSAGES,
@@ -222,10 +226,17 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   const eitherBlocked = async (a, b) => (await blockedBy(a, b)) || (await blockedBy(b, a));
   const profileByEmail = async (email) => (await listProfiles()).find((p) => p.email === email && !p.disabled) || null;
   const otherOf = (meta, email) => meta.members.find((e) => e !== email) || email;
-  // In a support chat the support account is "Lyrsoft Support" to the visitor: never its name or email.
+  // In a support chat the support account is the project's official account to the visitor ("Lyrshop",
+  // or "Lyrsoft Support" in older chats): never its own name or email.
   const supportAccount = (meta) => (meta?.request?.support ? meta.request.to : null);
-  const SUPPORT_NAME = 'Lyrsoft Support';
-  const shownName = (meta, email, name) => (email && email === supportAccount(meta) ? SUPPORT_NAME : name);
+  const supportName = (meta) => officialOf(meta)?.name || 'Lyrsoft Support';
+  const shownName = (meta, email, name) => (email && email === supportAccount(meta) ? supportName(meta) : name);
+  // A chat's title: the official account's name for the visitor; "<visitor> · <project>" for the team.
+  const dmTitle = (meta, viewer, name, other) => {
+    const official = officialOf(meta);
+    if (official) return supportAccount(meta) === viewer ? [name || other, official.name].join(' · ') : official.name;
+    return maskFor(meta, viewer) ? [name, meta.request.label].filter(Boolean).join(' · ') : name || other;
+  };
 
   // Everyone I can put in a group or call: co-workers plus people I have an accepted chat with.
   async function peopleFor(me) {
@@ -340,12 +351,15 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         const request = requestState(meta, me.email);
         // A request I blocked disappears; one I sent to someone who blocked me just stays unanswered.
         if (request === 'blocked' && meta.request.to === me.email) return null;
+        // An official-account chat someone opened but hasn't written in yet (only our welcome): not a request yet.
+        if (request === 'incoming' && officialOf(meta) && meta.lastAuthor === me.email) return null;
         const mask = maskFor(meta, me.email);
         const name = names.get(other) || meta.names?.[other] || '';
         return out(row.conv, meta, {
           type: 'dm',
-          title: mask ? [name, meta.request.label].filter(Boolean).join(' · ') : name || other,
+          title: dmTitle(meta, me.email, name, other),
           with: mask ? null : other,
+          official: officialOf(meta)?.id || null,
           activeAt: mask || request !== 'none' ? null : await lastSeen(other),
           request: request === 'blocked' ? 'outgoing' : request,
           blocked: await blockedBy(me.email, other),
@@ -375,9 +389,11 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     let account = null;
     let label = byPhone ? String(body.phone).trim().slice(0, 30) : '';
     let support = null;
+    let official = null;
     if (body.support) {
-      // Lyrsoft support: the visitor never sees which account answers.
-      support = supportSite(body.support);
+      // A project's official account: the visitor never sees which account answers.
+      official = officialAccount(body.support);
+      support = official.site;
       email = String(supportEmail || reportTo || '').toLowerCase();
       if (!email) throw new HttpError(503, 'Support chat isn’t set up.');
       if (email === me.email) throw bad('You are Lyrsoft support.');
@@ -403,7 +419,8 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     }
     if (!email || email === me.email) throw bad(email ? 'That’s you.' : 'Choose someone to message.');
     if (!EMAIL_RE.test(email)) throw bad('Enter a valid email address.');
-    const conv = dmId(me.email, email);
+    // One chat per project with its official account, so Lyrshop questions don't mix with Lyrpay ones.
+    const conv = official ? dmId(me.email, `official:${official.id}`) : dmId(me.email, email);
     const existing = await get(`CHAT#${conv}`, 'META');
     const contact = (await contactsFor(me)).find((c) => c.email === email);
     if (existing) {
@@ -419,7 +436,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     }
     let request = null;
     if (support) {
-      request = { from: me.email, to: email, status: 'pending', at: now(), masked: true, support: true, label };
+      request = { from: me.email, to: email, status: 'pending', at: now(), masked: true, support: true, label: official.name, official: official.id };
     } else if (!contact) {
       if ((await countUse(`dm-request#${me.userId}`, 'day')) > DM_REQUESTS_PER_DAY) throw new HttpError(429, 'You’ve started a lot of new chats today. Try again tomorrow.');
       account ??= await profileByEmail(email);
@@ -428,18 +445,27 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       request = { from: me.email, to: email, status: 'pending', at: now(), masked: byPhone, label };
     }
     const createdAt = now();
-    const otherName = support ? 'Lyrsoft Support' : contact?.name || (byPhone ? firstName(account?.name) : account?.name || '');
+    const otherName = official ? official.name : contact?.name || (byPhone ? firstName(account?.name) : account?.name || '');
     const meta = { PK: `CHAT#${conv}`, SK: 'META', conv, type: 'dm', members: [me.email, email].sort(), names: { [me.email]: me.name || '', [email]: otherName }, createdAt, ...(request ? { request } : {}) };
     await put(meta);
     for (const member of [me.email, email]) await put(memberRow(conv, member));
+    // The official account says hello first, and points people outside the app to it.
+    if (official) {
+      await postMessage({ email, name: official.name }, conv, meta, { body: officialWelcome(official, Boolean(body.app)) })
+        .catch((error) => console.error('Official welcome failed', error));
+    }
     return dmOut(me, meta, contact);
   });
+
+  route('GET', '/chat/official', async () => ({
+    accounts: OFFICIAL_ACCOUNTS.map(({ id, name, url, about }) => ({ id, name, url, about })),
+  }));
 
   function dmOut(me, meta, contact) {
     const other = otherOf(meta, me.email);
     const mask = maskFor(meta, me.email);
     const name = contact?.name || meta.names?.[other] || '';
-    return { id: meta.conv, title: mask ? [name, meta.request.label].filter(Boolean).join(' · ') : name || other, with: mask ? null : other, request: requestState(meta, me.email) };
+    return { id: meta.conv, title: dmTitle(meta, me.email, name, other), with: mask ? null : other, request: requestState(meta, me.email), official: officialOf(meta)?.id || null };
   }
 
   route('POST', '/chat/{conv}/request', async (me, { conv }, body) => {
@@ -796,6 +822,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         request: request === 'blocked' ? 'outgoing' : request,
         label: meta.request?.label || '',
         support: Boolean(meta.request?.support),
+        official: officialOf(meta)?.id || null,
         blocked,
         canDelete: canDeleteConversation({ ...meta, type }, me.email, me.globalRole) || (type === 'group' && groupAdmins(meta).includes(me.email)),
         description: meta.description || '',
@@ -810,7 +837,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         prefs: { muted: isMuted(prefs) ? prefs.muted : null, archived: Boolean(prefs.archived), pinned: Boolean(prefs.pinned) },
         canCall: type === 'group' || (type === 'dm' && canCall(meta, me.email, blocked || (await blockedBy(other, me.email)))),
       },
-      messages: (await Promise.all(messages.map((m) => messageOut(m, me, nameOf, { starred, groupAdmin })))).map((m) => (supportAccount(meta) && m.authorEmail === supportAccount(meta) && me.email !== m.authorEmail ? { ...m, authorName: SUPPORT_NAME } : m)),
+      messages: (await Promise.all(messages.map((m) => messageOut(m, me, nameOf, { starred, groupAdmin })))).map((m) => (supportAccount(meta) && m.authorEmail === supportAccount(meta) && me.email !== m.authorEmail ? { ...m, authorName: supportName(meta) } : m)),
       typing,
       // No read receipts or "active" until a request is accepted.
       reads: request === 'none' ? reads : {},

@@ -79,7 +79,7 @@ export function mountLyrbot(host, { backIcon, onChange = () => {} }) {
           <textarea rows="1" maxlength="1000" placeholder="Ask Lyrbot…" aria-label="Your question for Lyrbot"></textarea>
           <button class="btn primary cv-send" type="submit" aria-label="Send">➤</button>
         </div>
-        <p class="lc-bot-note">Lyrbot is an AI and can make mistakes. Don’t share passwords or card numbers. Need a person? <a href="#/new?to=support&amp;site=Lyr%20Chat">Chat with Lyrsoft Support</a></p>
+        <p class="lc-bot-note">Lyrbot is an AI and can make mistakes. Don’t share passwords or card numbers. Need a person? <a href="#/new?to=support&amp;site=lyrchat">Chat with the official Lyr Chat account</a></p>
       </form>
     </div></div>`;
 

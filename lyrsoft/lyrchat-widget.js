@@ -1,6 +1,7 @@
 // Lyrbot's Lyr Chat button for sites that don't run their own Lyrbot (Lyrpay, mrshihab.com, …).
-// One script tag adds a floating Lyrbot button whose panel opens a Lyr Chat conversation with Lyrsoft
-// Support (lyrsoft.com/chat/#/new?to=support&site=<site>), or WhatsApp / email:
+// One script tag adds a floating Lyrbot button whose panel opens a Lyr Chat conversation with the site's
+// official account (lyrsoft.com/chat/#/new?to=support&site=<site>), offers the Lyr Chat app, or
+// WhatsApp / email:
 //
 //   <script src="https://lyrsoft.com/lyrchat-widget.js" data-site="Lyrpay" defer></script>
 //
@@ -15,7 +16,9 @@
   const whatsapp = opt('whatsapp', '16615809465').replace(/\D/g, '');
   const email = opt('email', 'support@lyrsoft.com');
   const color = /^#[0-9a-f]{3,8}$/i.test(opt('color', '')) ? opt('color') : '#6247ea';
-  const greeting = opt('greeting', `Hi, I'm Lyrbot 👋 Questions about ${site}? Chat with our team on Lyr Chat: free messages, voice and video calls.`);
+  const greeting = opt('greeting', `Hi, I'm Lyrbot 👋 Questions about ${site}? Chat with the official ${site} account on Lyr Chat and our team replies right there. Get the free Lyr Chat app to see replies instantly.`);
+  const android = /android/i.test(navigator.userAgent) && !/LyrChatApp/.test(navigator.userAgent);
+  const appUrl = 'https://lyrsoft.com/download/lyrchat.apk';
   const chatUrl = `https://lyrsoft.com/chat/#/new?to=support&site=${encodeURIComponent(site)}`;
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const robot = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a1.5 1.5 0 0 1 .75 2.8V6H17a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3h4.25V4.8A1.5 1.5 0 0 1 12 2Zm-3 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm-6 5.25a.75.75 0 0 0 0 1.5h6a.75.75 0 0 0 0-1.5Zm-7.5-6.5a1 1 0 0 1 1 1v3.5a1 1 0 1 1-2 0v-3.5a1 1 0 0 1 1-1Zm21 0a1 1 0 0 1 1 1v3.5a1 1 0 1 1-2 0v-3.5a1 1 0 0 1 1-1Z"/></svg>';
@@ -43,6 +46,8 @@
       a.primary { background: ${color}; color: #fff; }
       a.wa { background: #e7f7ee; color: #0b8a4a; }
       a.mail { background: #f0f1f8; color: #3b3f58; }
+      a.app { background: #eef0ff; color: #4a35d0; }
+      .note { margin: 10px 0 0; color: #6b7090; font-size: 12.5px; line-height: 1.4; text-align: center; }
       .foot { padding: 0 16px 12px; color: #8a8fa6; font-size: 11px; text-align: center; }
       @media (prefers-color-scheme: dark) {
         .panel { background: #161925; color: #eceef7; }
@@ -55,11 +60,12 @@
       <header><span class="icon">${robot}</span><span><b>Lyrbot</b><small>${esc(site)} · usually replies within hours</small></span><button type="button" aria-label="Close">×</button></header>
       <div class="body">
         <p class="bubble">${esc(greeting)}</p>
-        <a class="btn primary" href="${esc(chatUrl)}" target="_blank" rel="noopener">💬 Chat on Lyr Chat</a>
+        <a class="btn primary" href="${esc(chatUrl)}" target="_blank" rel="noopener">💬 Chat with official ${esc(site)}</a>
+        ${android ? `<a class="btn app" href="${appUrl}" download="LyrChat.apk">📱 Get the Lyr Chat app</a>` : `<p class="note">📱 On Android? Get the Lyr Chat app at lyrsoft.com/download/lyrchat.apk</p>`}
         ${whatsapp ? `<a class="btn wa" href="https://wa.me/${whatsapp}" target="_blank" rel="noopener">🟢 WhatsApp</a>` : ''}
         ${email ? `<a class="btn mail" href="mailto:${esc(email)}">✉ ${esc(email)}</a>` : ''}
       </div>
-      <p class="foot">Lyr Chat by Lyrsoft · sign in with Google or email</p>
+      <p class="foot">Official ${esc(site)} account on Lyr Chat · sign in with Google or email</p>
     </div>
     <button class="fab" type="button" aria-label="Chat with us">${robot}</button>`;
   const panel = root.querySelector('.panel');

@@ -29,7 +29,7 @@ BUILD_DIR="$build" node --input-type=module -e '
 import { build } from "esbuild";
 await build({
   entryPoints: { work: "api/work/index.mjs", inbound: "api/mail/inbound.mjs" },
-  bundle: true, platform: "node", target: "node22", format: "esm", minifySyntax: true,
+  bundle: true, platform: "node", target: "node24", format: "esm", minifySyntax: true,
   outdir: process.env.BUILD_DIR, outExtension: { ".js": ".mjs" }, logLevel: "warning",
   banner: { js: "import{createRequire as __cr}from\"node:module\";const require=__cr(import.meta.url);" },
 });

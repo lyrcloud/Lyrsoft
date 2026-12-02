@@ -233,7 +233,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: lyrsoft-work-api
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: work.handler
       Role: !GetAtt WorkFunctionRole.Arn
       MemorySize: 512
@@ -433,7 +433,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: lyrsoft-mail-inbound
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: inbound.handler
       Role: !GetAtt InboundFunctionRole.Arn
       MemorySize: 1024

@@ -9178,3 +9178,25 @@ body.cam-open {
     animation: none !important;
   }
 }
+
+/* Call volume slider, under More in a call (meet.js) */
+.call-volume {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.call-volume .ico {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.call-volume input {
+  flex: 1;
+  min-width: 0;
+  accent-color: #25d366;
+}

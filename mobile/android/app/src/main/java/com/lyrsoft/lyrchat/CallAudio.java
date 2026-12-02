@@ -45,7 +45,25 @@ final class CallAudio {
         AudioManager am = am(activity);
         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
         route(activity, onSpeaker);
-        activity.runOnUiThread(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+        // The volume keys now change the call's volume (not media), like a phone call.
+        activity.runOnUiThread(() -> {
+            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            activity.setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
+        });
+    }
+
+    /** The call's volume as 0..1; level >= 0 sets it first (the in-call slider). */
+    static float volume(Context ctx, float level) {
+        AudioManager am = am(ctx);
+        int max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+        int min = android.os.Build.VERSION.SDK_INT >= 28 ? am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL) : 1;
+        if (level >= 0) {
+            int v = Math.max(min, Math.min(max, Math.round(level * max)));
+            try {
+                am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, v, 0);
+            } catch (SecurityException ignored) {}
+        }
+        return max == 0 ? 1f : am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) / (float) max;
     }
 
     /** Returns where the sound now plays: speaker, earpiece, bluetooth or headset. */
@@ -107,7 +125,10 @@ final class CallAudio {
         }
         am.setMode(AudioManager.MODE_NORMAL);
         proximity(activity, false);
-        activity.runOnUiThread(() -> activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+        activity.runOnUiThread(() -> {
+            activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            activity.setVolumeControlStream(AudioManager.USE_DEFAULT_STREAM_TYPE);
+        });
     }
 
     // The screen turns off while the phone is against your ear, so your cheek can't press buttons.

@@ -242,6 +242,7 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
               <button class="call-more-item" data-call="share"></button>
               <button class="call-more-item" data-call="record"></button>
               <button class="call-more-item" data-call="invite">${icon('link')}<span>Invite people</span></button>
+              <label class="call-volume">${icon('speakerLow')}<input type="range" min="0" max="100" step="5" data-call-volume aria-label="Call volume" />${icon('speaker')}</label>
             </div>
             <div class="call-row">
               <button class="call-btn" data-call="speaker"></button>
@@ -256,6 +257,9 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         </div>`;
       root.addEventListener('click', onCallClick);
       root.addEventListener('pointerdown', onPipDrag);
+      root.addEventListener('input', (event) => {
+        if (event.target.matches('[data-call-volume]')) setCallVolume(Number(event.target.value) / 100);
+      });
       mountCallChat();
     }
     const el = root.querySelector('.call');
@@ -296,6 +300,8 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     root.querySelector('[data-call="share"]').hidden = !navigator.mediaDevices?.getDisplayMedia;
     root.querySelector('[data-call="record"]').hidden = !canRecord();
     root.querySelector('.call-more').hidden = !call.moreOpen;
+    const slider = root.querySelector('[data-call-volume]');
+    if (slider && document.activeElement !== slider) slider.value = String(Math.round((call.volume ?? 1) * 100));
     root.querySelector('[data-call="more"]').classList.toggle('active', Boolean(call.moreOpen || call.sharing || recorder));
     showFlip();
     const chatButton = root.querySelector('.call-controls [data-call="chat"]');
@@ -792,37 +798,25 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         }
       } catch {}
     }
-    // Computers have only one output anyway: there Speaker just means louder.
-    setBoost(on && !switched && !quiet);
+    // Browsers that can't pick an output play through the device's one speaker: the volume buttons
+    // and Call volume (under More) set how loud. (Boosting through Web Audio used to make people hear
+    // their own echo, since the browser's echo cancelling doesn't cover that path.)
     call.speaker = on;
-    if (!quiet) toast(on ? (switched ? 'Speaker on' : 'Loud volume on') : 'Speaker off');
+    if (!quiet) toast(switched ? (on ? 'Speaker on' : 'Speaker off') : 'Use your volume buttons, or Call volume under ⋯ More.');
     renderCall();
   }
 
-  function setBoost(on) {
+  // Call volume, from the slider under More: the phone's call volume in the app, the call's sound elsewhere.
+  async function setCallVolume(level) {
+    if (!call) return;
+    call.volume = level;
+    if (call.native) {
+      const r = await NativeApp().callVolume?.({ level }).catch(() => null);
+      if (r && call) call.volume = r.level;
+      return;
+    }
     const audio = callRoot().querySelector('.call-audio');
-    if (call.boost) {
-      call.boost.close().catch(() => {});
-      call.boost = null;
-      if (audio) audio.muted = false;
-    }
-    const stream = audio?.srcObject;
-    if (!on || !stream) return;
-    try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const gain = ctx.createGain();
-      gain.gain.value = 2.5;
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -6;
-      limiter.ratio.value = 20;
-      ctx.createMediaStreamSource(stream).connect(gain).connect(limiter).connect(ctx.destination);
-      ctx.resume?.();
-      // The element stays attached (Chrome only plays remote WebRTC audio into Web Audio while it is) but silent.
-      audio.muted = true;
-      call.boost = ctx;
-    } catch {
-      toast('This browser can’t make the call louder. Use your volume buttons.');
-    }
+    if (audio) audio.volume = Math.min(1, Math.max(0, level));
   }
 
   // ---- keeping the call alive
@@ -842,7 +836,6 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     for (const media of callRoot().querySelectorAll('video, audio')) {
       if (media.paused && media.srcObject) media.play().catch(() => {});
     }
-    call.boost?.resume?.().catch?.(() => {});
     const local = call.av?.getLocalVideoTile?.()?.state?.()?.boundVideoStream;
     const ended = local?.getVideoTracks?.().some((t) => t.readyState === 'ended');
     if (call.camera && ended) {
@@ -952,12 +945,12 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
 
   function cleanupCall() {
     if (!call) return;
-    const { av, chatView, meetingId, boost, clock: timer, hideTimer, wakeLock, native } = call;
-    boost?.close().catch(() => {});
+    const { av, chatView, meetingId, clock: timer, hideTimer, wakeLock } = call;
     clearInterval(timer);
     clearTimeout(hideTimer);
     wakeLock?.release?.().catch?.(() => {});
-    if (native) NativeApp()?.callEnd?.().catch(() => {});
+    // Always (also before the call fully started): the caller's ringing already set up the call audio.
+    NativeApp()?.callEnd?.().catch(() => {});
     call = null;
     onCallChange(null, meetingId);
     if (chatView?.el?.closest('#call-root')) chatView.unmount();
@@ -1032,6 +1025,10 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     else if (action === 'record') await toggleRecording();
     else if (action === 'more') {
       call.moreOpen = !call.moreOpen;
+      if (call.moreOpen && call.native) {
+        const r = await NativeApp().callVolume?.({}).catch(() => null);
+        if (r && call) call.volume = r.level;
+      }
       renderCall();
     } else if (action === 'invite') {
       renderCall();

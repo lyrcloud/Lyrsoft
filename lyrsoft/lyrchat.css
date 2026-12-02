@@ -1058,3 +1058,30 @@ body.lyrchat {
 .lc-bot-note a {
   color: var(--brand);
 }
+
+/* Settings: ringtone and message tone volume */
+.lc-volume {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: -2px 0 10px;
+}
+
+.lc-volume .ico {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.lc-volume input {
+  flex: 1;
+  accent-color: var(--brand, #6c5ce7);
+}
+
+.lc-volume b {
+  min-width: 3.2em;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: right;
+}

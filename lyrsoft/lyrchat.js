@@ -193,6 +193,20 @@ const sounds = {
     } catch {}
     return list.some(([v]) => v === id) ? id : list[0][0];
   },
+  // Ringtone and message tone volume, 0..1, set in Settings.
+  volume(kind) {
+    let v = null;
+    try {
+      v = localStorage.getItem(`lc-volume-${kind}`);
+    } catch {}
+    const n = v === null ? NaN : Number(v);
+    return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : kind === 'ring' ? 0.9 : 0.7;
+  },
+  setVolume(kind, value) {
+    try {
+      localStorage.setItem(`lc-volume-${kind}`, String(value));
+    } catch {}
+  },
   set(kind, id) {
     try {
       localStorage.setItem(`lc-sound-${kind}`, id);
@@ -200,6 +214,16 @@ const sounds = {
     Native?.LyrApp?.setSounds?.({ ring: sounds.get('ring'), tone: sounds.get('tone') }).catch(() => {});
   },
 };
+
+// In the phone app (1.3.0+) sounds play natively: the ringtone at ring volume, message tones at
+// notification volume and the caller's ringing inside the call, so the volume keys control them.
+// Elsewhere they play through Web Audio.
+let nativeSoundsReady = null;
+const nativeSounds = () =>
+  (nativeSoundsReady ||= Promise.resolve(Native?.LyrApp?.info?.())
+    .then((info) => Boolean(info?.nativeSounds))
+    .catch(() => false));
+const inCall = () => Boolean(meetings.currentCall());
 
 const ringer = (() => {
   let ctx = null;
@@ -237,13 +261,13 @@ const ringer = (() => {
     node.start();
     return node;
   };
-  const tone = (freqs, seconds) => {
+  const tone = (freqs, seconds, level = 0.16) => {
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(0.16, t + 0.03);
-    gain.gain.setValueAtTime(0.16, t + seconds - 0.06);
+    gain.gain.linearRampToValueAtTime(level, t + 0.03);
+    gain.gain.setValueAtTime(level, t + seconds - 0.06);
     gain.gain.linearRampToValueAtTime(0, t + seconds);
     gain.connect(ctx.destination);
     for (const f of freqs) {
@@ -264,6 +288,7 @@ const ringer = (() => {
     } catch {}
     source = null;
     navigator.vibrate?.(0);
+    nativeSounds().then((yes) => yes && Native.LyrApp.stopSound().catch(() => {}));
   };
   return {
     // Incoming: the chosen ringtone on a loop, with a buzz every 2.5 s.
@@ -272,9 +297,20 @@ const ringer = (() => {
       // In the background the phone app's own call notification rings (LyrMessagingService).
       if (Native && document.hidden && S.push === 'granted') return;
       const mine = session;
+      // Already in a call: a soft call-waiting beep instead of the ringtone.
+      if (inCall()) {
+        const beep = () => tone([440], 0.25, 0.06);
+        beep();
+        timer = setInterval(beep, 3000);
+        return;
+      }
       navigator.vibrate?.([400, 200, 400]);
       timer = setInterval(() => navigator.vibrate?.([400, 200, 400]), 2500);
-      const node = await play(`ring_${sounds.get('ring')}`, { loop: true });
+      if (await nativeSounds()) {
+        if (mine === session) Native.LyrApp.playSound({ kind: 'ring', name: `ring_${sounds.get('ring')}`, volume: sounds.volume('ring') }).catch(() => {});
+        return;
+      }
+      const node = await play(`ring_${sounds.get('ring')}`, { loop: true, volume: sounds.volume('ring') });
       if (mine !== session) {
         if (node) node.stop();
         return;
@@ -295,8 +331,14 @@ const ringer = (() => {
       }
     },
     // Outgoing: the long "ringing" tone the caller hears.
-    back() {
+    async back(video = false) {
       stop();
+      const mine = session;
+      if (await nativeSounds()) {
+        if (mine === session) Native.LyrApp.ringback({ on: true, video }).catch(() => {});
+        return;
+      }
+      if (mine !== session) return;
       const once = () => tone([440, 480], 1.4);
       once();
       timer = setInterval(once, 4000);
@@ -305,16 +347,24 @@ const ringer = (() => {
     message() {
       const id = sounds.get('tone');
       // In the background the notification makes the sound instead.
-      if (id === 'none' || source || document.hidden) return;
-      play(`tone_${id}`, { volume: 0.7 });
+      // No tones or buzzing during a call: they'd sound over the person you're talking to.
+      if (id === 'none' || source || document.hidden || inCall()) return;
       navigator.vibrate?.(120);
+      nativeSounds().then((yes) => {
+        if (yes) Native.LyrApp.playSound({ kind: 'tone', name: `tone_${id}`, volume: sounds.volume('tone') }).catch(() => {});
+        else play(`tone_${id}`, { volume: sounds.volume('tone') });
+      });
     },
     // Settings: hear a sound once.
     async preview(kind, id) {
       stop();
       unlock();
       if (id === 'none') return;
-      const node = await play(`${kind === 'ring' ? 'ring' : 'tone'}_${id}`, { volume: 0.8 });
+      if (await nativeSounds()) {
+        Native.LyrApp.playSound({ kind: 'tone', name: `${kind === 'ring' ? 'ring' : 'tone'}_${id}`, volume: sounds.volume(kind) }).catch(() => {});
+        return;
+      }
+      const node = await play(`${kind === 'ring' ? 'ring' : 'tone'}_${id}`, { volume: sounds.volume(kind) });
       if (node && kind === 'ring') {
         source = node;
         node.onended = () => source === node && (source = null);
@@ -332,7 +382,7 @@ async function startCall(conv, video) {
     const title = listed?.title || call.title;
     S.outgoing = { call, startedAt: Date.now(), title, timer: setInterval(watchOutgoing, POLL_CALL_MS) };
     S.current = { id: call.id, convType: call.convType, sawOther: false };
-    ringer.back();
+    ringer.back(video);
     renderCalling();
     await meetings.joinCall(call.meetingId, video, { title, calleeName: call.convType === 'dm' ? title : null, ringing: true });
   } catch (error) {
@@ -1004,8 +1054,9 @@ function settingsHtml() {
       <section class="lc-card lc-sounds"><h2>Sounds</h2>
         ${[['ring', 'Ringtone', RINGTONES], ['tone', 'Message tone', MESSAGE_TONES]].map(([kind, label, list]) => `<label class="lc-sound"><span>${label}</span>
           <select data-sound="${kind}">${list.map(([id, name]) => `<option value="${id}"${sounds.get(kind) === id ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
-          <button type="button" class="btn small" data-act="sound-play" data-kind="${kind}" aria-label="Play ${label.toLowerCase()}">${icon('play')}</button></label>`).join('')}
-        <p class="muted">${Native ? 'Used for calls and messages, also when Lyr Chat is closed.' : 'Used while Lyr Chat is open. When it’s closed, your browser plays its own notification sound.'}</p>
+          <button type="button" class="btn small" data-act="sound-play" data-kind="${kind}" aria-label="Play ${label.toLowerCase()}">${icon('play')}</button></label>
+          <label class="lc-volume"><span>${icon(sounds.volume(kind) ? 'speaker' : 'speakerLow')}</span><input type="range" min="0" max="100" step="5" value="${Math.round(sounds.volume(kind) * 100)}" data-volume="${kind}" aria-label="${label} volume" /><b>${Math.round(sounds.volume(kind) * 100)}%</b></label>`).join('')}
+        <p class="muted">${Native ? 'Used for calls and messages, also when Lyr Chat is closed. Your phone’s ring and notification volume apply too; during a call the volume buttons change the call’s volume.' : 'Used while Lyr Chat is open. When it’s closed, your browser plays its own notification sound. During a call, use Call volume under ⋯ More.'}</p>
       </section>
       ${inApp() ? '' : `<section class="lc-card"><h2>Android app</h2><p>${isAndroid() ? 'Get Lyr Chat as an app on this phone.' : 'Get Lyr Chat on your Android phone, with notifications and your ringtone when it’s closed.'}</p><a class="btn small primary" href="${APK_URL}" download="LyrChat.apk">⬇ Download for Android</a><p class="muted">${isAndroid() ? 'Open the downloaded file. If Android asks, allow your browser to install apps, then tap Install.' : 'On your phone, open <b>lyrsoft.com/download/lyrchat.apk</b>.'}</p></section>`}
       ${S.installEvent ? '<section class="lc-card"><h2>Install</h2><p>Add Lyr Chat to your home screen or desktop.</p><button class="btn small primary" data-act="install">⬇ Install Lyr Chat</button></section>' : ''}
@@ -1651,12 +1702,21 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  const range = event.target.closest?.('input[data-volume]');
+  if (range) return ringer.preview(range.dataset.volume, sounds.get(range.dataset.volume));
   const select = event.target.closest?.('select[data-sound]');
   if (!select) return;
   sounds.set(select.dataset.sound, select.value);
   ringer.preview(select.dataset.sound, select.value);
 });
 document.addEventListener('input', (event) => {
+  const range = event.target.closest?.('input[data-volume]');
+  if (range) {
+    sounds.setVolume(range.dataset.volume, Number(range.value) / 100);
+    const label = range.parentElement.querySelector('b');
+    if (label) label.textContent = `${range.value}%`;
+    return;
+  }
   const t = event.target.closest('[data-input]');
   if (!t) return;
   if (t.dataset.input === 'search') {

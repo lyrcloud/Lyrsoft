@@ -37,6 +37,7 @@ public class LyrAppPlugin extends Plugin {
         result.put("version", BuildConfig.VERSION_NAME);
         result.put("sounds", true);
         result.put("callAudio", true);
+        result.put("nativeSounds", true);
         call.resolve(result);
     }
 
@@ -81,8 +82,45 @@ public class LyrAppPlugin extends Plugin {
         call.resolve();
     }
 
+    /** The call's volume: { level: 0..1 } sets it; returns { level }. */
+    @PluginMethod
+    public void callVolume(PluginCall call) {
+        Double level = call.getDouble("level");
+        JSObject result = new JSObject();
+        result.put("level", CallAudio.volume(getContext(), level == null ? -1f : level.floatValue()));
+        call.resolve(result);
+    }
+
+    /** A ringtone or message tone at the phone's ring or notification volume: { kind, name, volume }. */
+    @PluginMethod
+    public void playSound(PluginCall call) {
+        String name = call.getString("name", "");
+        if (!name.matches("(ring|tone)_[a-z]+")) {
+            call.reject("Unknown sound");
+            return;
+        }
+        Double volume = call.getDouble("volume");
+        SoundPlayer.play(getActivity(), call.getString("kind", "tone"), name, volume == null ? 1f : volume.floatValue());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopSound(PluginCall call) {
+        SoundPlayer.stop(getActivity());
+        SoundPlayer.ringback(getActivity(), false, false);
+        call.resolve();
+    }
+
+    /** The caller hears "ringing" in the call's own earpiece or speaker: { on, video }. */
+    @PluginMethod
+    public void ringback(PluginCall call) {
+        SoundPlayer.ringback(getActivity(), Boolean.TRUE.equals(call.getBoolean("on", false)), Boolean.TRUE.equals(call.getBoolean("video", false)));
+        call.resolve();
+    }
+
     @PluginMethod
     public void callEnd(PluginCall call) {
+        SoundPlayer.ringback(getActivity(), false, false);
         CallAudio.stop(getActivity());
         OngoingCallService.stop(getContext());
         call.resolve();
@@ -90,6 +128,8 @@ public class LyrAppPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        SoundPlayer.stop(getActivity());
+        SoundPlayer.ringback(getActivity(), false, false);
         CallAudio.stop(getActivity());
         OngoingCallService.stop(getContext());
     }

@@ -30,6 +30,7 @@ const POLL_LIST_MS = 6000;
 const POLL_RING_MS = 3000;
 const POLL_CALL_MS = 2000;
 const RING_MS = 45_000;
+const DROP_GRACE_MS = 25_000; // how long a one-to-one call waits for someone whose connection dropped
 const INVITE_URL = `${location.origin}/chat/`;
 const INVITE_TEXT = `Let’s chat on Lyr Chat, free messages and calls: ${INVITE_URL}`;
 
@@ -328,11 +329,12 @@ async function startCall(conv, video) {
   const listed = findConversation(conv);
   try {
     const { call } = await api('POST', '/calls', { conv, video });
-    S.outgoing = { call, startedAt: Date.now(), title: listed?.title || call.title, timer: setInterval(watchOutgoing, POLL_CALL_MS) };
+    const title = listed?.title || call.title;
+    S.outgoing = { call, startedAt: Date.now(), title, timer: setInterval(watchOutgoing, POLL_CALL_MS) };
     S.current = { id: call.id, convType: call.convType, sawOther: false };
     ringer.back();
     renderCalling();
-    await meetings.joinCall(call.meetingId, video);
+    await meetings.joinCall(call.meetingId, video, { title, calleeName: call.convType === 'dm' ? title : null, ringing: true });
   } catch (error) {
     stopOutgoing();
     toast(error.message);
@@ -361,6 +363,7 @@ async function watchOutgoing() {
 
 function answeredOutgoing() {
   stopOutgoing();
+  meetings.setRinging(false);
 }
 
 function stopOutgoing() {
@@ -375,14 +378,31 @@ function onCallChange(info, endedMeetingId) {
   if (info) {
     if (info.people > 1 && S.current) S.current.sawOther = true;
     if (info.people > 1 && S.outgoing) answeredOutgoing();
-    // A one-to-one call is over when the other person hangs up.
-    if (S.current?.convType === 'dm' && S.current.sawOther && info.people <= 1) {
-      toast('Call ended.');
-      meetings.leaveCall();
+    const cur = S.current;
+    // A one-to-one call is over when the other person hangs up. Their connection can also drop for a
+    // moment (a tunnel, switching Wi-Fi to data): then we wait for them to come back, and end only if
+    // the server says they hung up, or they stay away.
+    if (cur?.convType === 'dm' && cur.sawOther && info.people <= 1 && !info.reconnecting) {
+      if (!cur.dropTimer) {
+        const endNow = () => {
+          if (S.current !== cur) return;
+          clearTimeout(cur.dropTimer);
+          toast('Call ended.');
+          meetings.leaveCall();
+        };
+        cur.dropTimer = setTimeout(endNow, DROP_GRACE_MS);
+        api('GET', `/calls/${encodeURIComponent(cur.id)}`)
+          .then(({ call }) => ['ended', 'missed', 'declined'].includes(call.status) && endNow())
+          .catch(() => {});
+      }
+    } else if (cur?.dropTimer && info.people > 1) {
+      clearTimeout(cur.dropTimer);
+      cur.dropTimer = null;
     }
     return renderBanner();
   }
   const current = S.current;
+  if (current?.dropTimer) clearTimeout(current.dropTimer);
   S.current = null;
   stopOutgoing();
   if (current) api('POST', `/calls/${encodeURIComponent(current.id)}/end`).catch(() => {}).finally(() => S.route.view === 'calls' && loadCalls());
@@ -397,7 +417,7 @@ async function answer(call, video) {
   try {
     await api('POST', `/calls/${encodeURIComponent(call.id)}/answer`);
     S.current = { id: call.id, convType: call.convType, sawOther: false };
-    await meetings.joinCall(call.meetingId, video);
+    await meetings.joinCall(call.meetingId, video, { title: call.convType === 'group' ? call.title : call.from, calleeName: call.convType === 'group' ? null : call.from });
     if (call.conv && isWide()) go(`#/chat/${encodeURIComponent(call.conv)}`);
   } catch (error) {
     toast(error.message);
@@ -1280,12 +1300,13 @@ function renderBanner() {
   const html = meetings.banner();
   node.hidden = !html;
   node.innerHTML = html;
+  renderCalling();
 }
 
 function renderCalling() {
   const node = app.querySelector('.lc-calling');
   if (!node) return;
-  const out = S.outgoing;
+  const out = S.outgoing && meetings.banner() ? S.outgoing : null;
   node.hidden = !out;
   node.innerHTML = out ? `<span class="lc-pulse" aria-hidden="true">${icon(out.call.video ? 'video' : 'phone')}</span><span>Calling <b>${esc(out.title)}</b>… <small>Ringing</small></span><button class="btn small danger" data-act="cancel-call">End</button>` : '';
 }

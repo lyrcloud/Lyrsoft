@@ -146,6 +146,29 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
   }
 
   // ---------------------------------------------------------------- the call
+  //
+  // A phone-style call screen. With two people the other person fills the screen and your own picture
+  // floats in a corner (drag it anywhere; tap it to swap). With more, everyone gets a tile in a grid.
+  // Voice calls show the other person's picture large, with the call's timer. While someone's video
+  // fills the screen, tapping it hides and shows the buttons.
+  //
+  // Staying connected: Chime reconnects by itself after short drops ("Reconnecting…"). If it gives up,
+  // the call rejoins the same meeting on its own, a few times, before ending. Videos that pause on a
+  // weak connection keep their last picture with a "Poor connection" badge, and videos and sound
+  // resume when you come back to the app. In the Lyr Chat phone app (LyrApp), sound goes to the
+  // earpiece for voice calls and the loudspeaker for video calls, and an "Ongoing call" notification
+  // keeps the microphone and camera going while you use other apps.
+
+  const NativeApp = () => (window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.LyrApp : null);
+  let nativeCallAudio = null; // a promise: does this app build route call sound (LyrApp.callStart)?
+  const hasNativeAudio = () =>
+    (nativeCallAudio ||= Promise.resolve(NativeApp()?.info?.())
+      .then((info) => Boolean(info?.callAudio))
+      .catch(() => false));
+  let hangupListener = null;
+
+  const FINAL_CODES = new Set([1, 2, 3, 4, 5, 21, 22]); // left, joined elsewhere, rejected, full, meeting ended, nobody there, removed
+  const REJOIN_WAITS = [1000, 2500, 5000, 8000, 12000];
 
   function callRoot() {
     let root = document.getElementById('call-root');
@@ -157,77 +180,141 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     return root;
   }
 
+  const clock = (ms) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(s / 3600);
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(h ? 2 : 1, '0');
+    return `${h ? `${h}:` : ''}${mm}:${String(s % 60).padStart(2, '0')}`;
+  };
+
+  function statusText() {
+    if (!call) return '';
+    if (call.reconnecting) return 'Reconnecting…';
+    if (call.ringing) return 'Ringing…';
+    const others = call.people.size - 1;
+    if (!call.connectedAt) return call.started ? (call.waitText || 'Waiting for others…') : 'Connecting…';
+    const time = clock(Date.now() - call.connectedAt);
+    if (others < 1) return `${time} · ${call.calleeName ? 'Reconnecting…' : 'Waiting…'}`;
+    return others > 1 ? `${time} · ${call.people.size} people` : time;
+  }
+
+  // The other person in a two-person call (or whoever we're calling, while it rings).
+  const otherPerson = () => (call ? [...call.people.values()].find((p) => !p.local) : null);
+  const layoutOf = () => {
+    if (!call || call.contentTileId) return 'grid';
+    const n = call.people.size;
+    return n <= 1 ? 'solo' : n === 2 ? 'duo' : 'grid';
+  };
+  const anyVideo = () => [...(call?.people.values() || [])].some((p) => p.tileId && !(p.local && !call.camera));
+
   function renderCall() {
     const root = callRoot();
     if (!call) {
       root.replaceChildren();
       root.hidden = true;
+      root.className = '';
       return;
     }
     root.hidden = false;
     root.classList.toggle('minimized', call.minimized);
     if (!root.querySelector('.call')) {
       root.innerHTML = `
-        <div class="call" role="dialog" aria-label="Video call">
+        <div class="call" role="dialog" aria-label="Call">
           <header class="call-head">
-            <b class="call-title"></b><span class="call-status muted"></span><span class="rec-indicator" hidden>● REC <span class="rec-time">0:00</span></span>
-            <button class="icon-btn call-min" data-call="minimize" title="Minimize" aria-label="Minimize">${icon('minimize')}</button>
+            <button class="call-round small call-min" data-call="minimize" title="Minimize (the call keeps going)" aria-label="Minimize">${icon('chevronDown')}</button>
+            <div class="call-who"><b class="call-title"></b><span class="call-status"></span></div>
+            <span class="call-flags"><span class="call-net" hidden title="Weak connection">${icon('signalWeak')}</span><span class="rec-indicator" hidden>● REC <span class="rec-time">0:00</span></span></span>
           </header>
           <div class="call-body">
-            <div class="call-stage"><div class="call-content" hidden></div><div class="call-grid"></div></div>
-            <aside class="call-chat" hidden aria-label="Meeting chat">
-              <header><b>💬 Meeting chat</b><a class="small" href="#/chat/${encodeURIComponent(call.conv || '')}" data-call="open-messages" title="Open in Messages (the call keeps going)">Open in Messages</a><button class="icon-btn" data-call="chat" aria-label="Close chat">✕</button></header>
+            <div class="call-stage">
+              <div class="call-content" hidden></div>
+              <div class="call-grid"></div>
+              <div class="call-hero" hidden><span class="call-hero-av"></span></div>
+            </div>
+            <aside class="call-chat" hidden aria-label="Call chat">
+              <header><b>💬 Chat</b><a class="small" href="#/chat/${encodeURIComponent(call.conv || '')}" data-call="open-messages" title="Open in Messages (the call keeps going)">Open in Messages</a><button class="icon-btn" data-call="chat" aria-label="Close chat">✕</button></header>
               <div class="call-chat-host"></div>
             </aside>
           </div>
+          <div class="call-banner" hidden></div>
           <footer class="call-controls">
-            <button class="call-btn" data-call="mic"></button>
-            <button class="call-btn" data-call="camera"></button>
-            <button class="call-btn" data-call="speaker"></button>
-            <button class="call-btn" data-call="share"></button>
-            <button class="call-btn" data-call="record"></button>
-            <button class="call-btn" data-call="chat">${icon('chat')}<span>Chat</span></button>
-            <button class="call-btn" data-call="invite">${icon('link')}<span>Invite</span></button>
-            <button class="call-btn leave" data-call="leave">${icon('hangup')}<span>Leave</span></button>
+            <div class="call-more" hidden>
+              <button class="call-more-item" data-call="share"></button>
+              <button class="call-more-item" data-call="record"></button>
+              <button class="call-more-item" data-call="invite">${icon('link')}<span>Invite people</span></button>
+            </div>
+            <div class="call-row">
+              <button class="call-btn" data-call="speaker"></button>
+              <button class="call-btn" data-call="camera"></button>
+              <button class="call-btn" data-call="mic"></button>
+              <button class="call-btn" data-call="chat">${icon('chat')}<span>Chat</span></button>
+              <button class="call-btn" data-call="more" aria-haspopup="true">${icon('more')}<span>More</span></button>
+              <button class="call-btn leave" data-call="leave">${icon('hangup')}<span>End</span></button>
+            </div>
           </footer>
-          <audio class="call-audio" autoplay></audio>
+          <audio class="call-audio" autoplay playsinline></audio>
         </div>`;
       root.addEventListener('click', onCallClick);
+      root.addEventListener('pointerdown', onPipDrag);
       mountCallChat();
     }
-    root.querySelector('.call-title').textContent = call.title;
-    root.querySelector('.call-status').textContent = call.status;
+    const el = root.querySelector('.call');
+    const layout = layoutOf();
+    el.dataset.layout = layout;
+    el.classList.toggle('has-video', anyVideo());
+    el.classList.toggle('controls-hidden', Boolean(call.controlsHidden) && !call.chatOpen && !call.moreOpen);
+    el.classList.toggle('reconnecting', Boolean(call.reconnecting));
+    const other = otherPerson();
+    root.querySelector('.call-title').textContent = layout === 'grid' ? call.title : other?.name || call.calleeName || call.title;
+    root.querySelector('.call-status').textContent = statusText();
+    root.querySelector('.call-net').hidden = !call.poor || call.reconnecting;
+    const banner = root.querySelector('.call-banner');
+    banner.hidden = !call.reconnecting;
+    banner.innerHTML = call.reconnecting ? `<span class="call-spinner" aria-hidden="true"></span>${navigator.onLine === false ? 'No internet. Waiting for the connection…' : 'Reconnecting…'}` : '';
     const set = (name, on, onLabel, offLabel, onIcon, offIcon, disabled = false) => {
       const button = root.querySelector(`[data-call="${name}"]`);
+      if (!button) return;
       button.innerHTML = `${on ? onIcon : offIcon}<span>${on ? onLabel : offLabel}</span>`;
       button.classList.toggle('off', !on);
       button.disabled = disabled;
     };
     set('mic', !call.muted, 'Mute', 'Unmute', icon('mic'), icon('micOff'));
-    set('camera', call.camera, 'Stop video', 'Start video', icon('video'), icon('videoOff'));
-    set('speaker', call.speaker, 'Speaker on', 'Speaker', icon('speaker'), icon('speakerLow'));
-    root.querySelector('[data-call="speaker"]').classList.toggle('active', Boolean(call.speaker));
-    showFlip();
-    set('share', call.sharing, 'Stop sharing', 'Share screen', icon('screen'), icon('screen'), !navigator.mediaDevices?.getDisplayMedia);
+    set('camera', call.camera, 'Video off', 'Video', icon('video'), icon('videoOff'));
+    root.querySelector('[data-call="camera"]').classList.remove('off');
+    root.querySelector('[data-call="camera"]').classList.toggle('active', call.camera);
+    root.querySelector('[data-call="mic"]').classList.toggle('off', call.muted);
+    const route = call.route;
+    const speakerIcon = route === 'bluetooth' ? icon('bluetooth') : route === 'headset' ? icon('headphones') : call.speaker ? icon('speaker') : icon('speakerLow');
+    const speakerLabel = call.speaker ? 'Speaker' : route === 'bluetooth' ? 'Bluetooth' : route === 'headset' ? 'Headset' : 'Speaker';
+    const sp = root.querySelector('[data-call="speaker"]');
+    sp.innerHTML = `${speakerIcon}<span>${speakerLabel}</span>`;
+    sp.classList.toggle('active', Boolean(call.speaker));
+    sp.classList.remove('off');
+    sp.title = call.speaker ? 'Loudspeaker on: tap for the earpiece' : 'Tap to use the loudspeaker';
+    set('share', call.sharing, 'Stop sharing screen', 'Share screen', icon('screen'), icon('screen'), !navigator.mediaDevices?.getDisplayMedia);
     set('record', Boolean(recorder), 'Stop recording', 'Record', icon('stop'), icon('record'), !canRecord());
-    root.querySelector('[data-call="share"]').classList.toggle('active', call.sharing);
-    root.querySelector('[data-call="record"]').classList.toggle('active', Boolean(recorder));
+    root.querySelector('[data-call="share"]').hidden = !navigator.mediaDevices?.getDisplayMedia;
+    root.querySelector('[data-call="record"]').hidden = !canRecord();
+    root.querySelector('.call-more').hidden = !call.moreOpen;
+    root.querySelector('[data-call="more"]').classList.toggle('active', Boolean(call.moreOpen || call.sharing || recorder));
+    showFlip();
     const chatButton = root.querySelector('.call-controls [data-call="chat"]');
     chatButton.classList.toggle('active', call.chatOpen);
     chatButton.innerHTML = `${icon('chat')}<span>Chat</span>${call.chatUnread && !call.chatOpen ? `<b class="call-badge">${call.chatUnread}</b>` : ''}`;
     chatButton.hidden = !call.conv;
     root.querySelector('.call-chat').hidden = !call.chatOpen;
-    root.querySelector('.call').classList.toggle('chat-open', call.chatOpen);
+    el.classList.toggle('chat-open', call.chatOpen);
     renderTiles();
   }
 
-  // One tile per person in the call; their video (or their initial) fills it. Shared screens get the big stage.
+  // One tile per person; their video (or their initial) fills it. Shared screens get the big stage.
   function renderTiles() {
     const root = callRoot();
     const grid = root.querySelector('.call-grid');
     const content = root.querySelector('.call-content');
-    if (!grid) return;
+    if (!grid || !call) return;
     const people = [...call.people.values()];
+    const layout = layoutOf();
     grid.dataset.count = String(Math.min(people.length, 9));
     for (const person of people) {
       let tile = grid.querySelector(`[data-attendee="${CSS.escape(person.attendeeId)}"]`);
@@ -235,18 +322,39 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         tile = document.createElement('div');
         tile.className = 'call-tile';
         tile.dataset.attendee = person.attendeeId;
-        tile.innerHTML = '<video autoplay playsinline muted></video><span class="tile-avatar"></span><span class="tile-name"></span>';
+        tile.innerHTML = '<video autoplay playsinline muted></video><span class="tile-avatar"></span><span class="tile-name"></span><span class="tile-paused" hidden>Poor connection · video paused</span>';
         // Flip sits on your own picture, like a phone camera's switch button.
         if (person.local) tile.insertAdjacentHTML('beforeend', `<button class="tile-flip" data-call="flip" title="Switch camera" aria-label="Switch between front and rear camera" hidden>${icon('flip')}</button>`);
         grid.append(tile);
       }
       tile.querySelector('.tile-avatar').textContent = initial(person.name);
-      tile.querySelector('.tile-name').textContent = `${person.name}${person.local ? ' (you)' : ''}${person.muted ? ' 🔇' : ''}`;
-      tile.classList.toggle('has-video', Boolean(person.tileId));
-      tile.classList.toggle('speaking', Boolean(person.speaking));
+      tile.querySelector('.tile-name').textContent = `${person.local ? 'You' : person.name}${person.muted ? ' 🔇' : ''}`;
+      tile.classList.toggle('has-video', Boolean(person.tileId) && !(person.local && !call.camera));
+      tile.classList.toggle('speaking', Boolean(person.speaking) && !person.muted);
+      tile.querySelector('.tile-paused').hidden = !person.paused;
+      // Two people: the other person is big and you float in a corner (tap your picture to swap).
+      const big = layout === 'duo' ? (call.swapped ? person.local : !person.local) : layout === 'solo';
+      tile.classList.toggle('main', layout !== 'grid' && big);
+      tile.classList.toggle('pip', layout === 'duo' && !big);
+      if (tile.classList.contains('pip') && call.pipPos) {
+        tile.style.left = `${call.pipPos.x}px`;
+        tile.style.top = `${call.pipPos.y}px`;
+        tile.style.right = tile.style.bottom = 'auto';
+      } else tile.style.left = tile.style.top = tile.style.right = tile.style.bottom = '';
     }
     for (const tile of grid.querySelectorAll('.call-tile')) {
       if (!call.people.has(tile.dataset.attendee)) tile.remove();
+    }
+    // Voice call or ringing: the other person's (or callee's) picture, big, in the middle.
+    const hero = root.querySelector('.call-hero');
+    const main = people.find((p) => (layout === 'duo' ? (call.swapped ? p.local : !p.local) : layout === 'solo'));
+    const heroOn = layout !== 'grid' && !(main?.tileId && !(main.local && !call.camera));
+    hero.hidden = !heroOn;
+    if (heroOn) {
+      const who = layout === 'solo' ? call.calleeName || call.title : main?.name || call.title;
+      hero.querySelector('.call-hero-av').textContent = initial(who);
+      hero.classList.toggle('speaking', Boolean(main && !main.local && main.speaking && !main.muted));
+      hero.classList.toggle('ringing', Boolean(call.ringing));
     }
     showFlip();
     content.hidden = !call.contentTileId;
@@ -256,6 +364,61 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
   // Flip shows while the camera is on and there's more than one camera (phones), or the count isn't known yet.
   function showFlip() {
     for (const b of callRoot().querySelectorAll('[data-call="flip"]')) b.hidden = !call?.camera || call.cameraCount === 1;
+  }
+
+  // Drag your floating picture anywhere; it settles in the nearest corner, like WhatsApp.
+  function onPipDrag(event) {
+    const tile = event.target.closest('.call-tile.pip');
+    if (!tile || !call || event.target.closest('button')) return;
+    const stage = callRoot().querySelector('.call-grid').getBoundingClientRect();
+    const start = tile.getBoundingClientRect();
+    const dx = event.clientX - start.left;
+    const dy = event.clientY - start.top;
+    let moved = false;
+    tile.setPointerCapture?.(event.pointerId);
+    tile.classList.add('dragging');
+    const move = (e) => {
+      const x = Math.min(Math.max(e.clientX - dx - stage.left, 8), stage.width - start.width - 8);
+      const y = Math.min(Math.max(e.clientY - dy - stage.top, 8), stage.height - start.height - 8);
+      if (Math.abs(e.clientX - event.clientX) + Math.abs(e.clientY - event.clientY) > 6) moved = true;
+      Object.assign(tile.style, { left: `${x}px`, top: `${y}px`, right: 'auto', bottom: 'auto' });
+    };
+    const up = () => {
+      tile.removeEventListener('pointermove', move);
+      tile.removeEventListener('pointerup', up);
+      tile.removeEventListener('pointercancel', up);
+      tile.classList.remove('dragging');
+      if (!call) return;
+      if (!moved) {
+        // A tap swaps who's big.
+        call.swapped = !call.swapped;
+        call.pipPos = null;
+        return renderTiles();
+      }
+      const r = tile.getBoundingClientRect();
+      const left = r.left - stage.left < stage.width / 2 - r.width / 2;
+      const top = r.top - stage.top < stage.height / 2 - r.height / 2;
+      call.pipPos = { x: left ? 12 : stage.width - r.width - 12, y: top ? 12 : stage.height - r.height - 12 };
+      renderTiles();
+    };
+    tile.addEventListener('pointermove', move);
+    tile.addEventListener('pointerup', up);
+    tile.addEventListener('pointercancel', up);
+  }
+
+  // While video fills the screen, the buttons fade away after a few seconds; a tap brings them back.
+  function poke() {
+    if (!call) return;
+    clearTimeout(call.hideTimer);
+    if (call.controlsHidden) {
+      call.controlsHidden = false;
+      renderCall();
+    }
+    call.hideTimer = setTimeout(() => {
+      if (!call || call.minimized || call.chatOpen || call.moreOpen || layoutOf() === 'grid' || !anyVideo()) return;
+      call.controlsHidden = true;
+      renderCall();
+    }, 5000);
   }
 
   // The chat panel stays mounted (hidden) for the whole call, so new messages count up on the button.
@@ -274,6 +437,7 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
 
   function toggleCallChat() {
     call.chatOpen = !call.chatOpen;
+    call.moreOpen = false;
     if (call.chatOpen) {
       call.chatUnread = 0;
       // If Messages took the conversation meanwhile, bring it back into the panel.
@@ -287,64 +451,120 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     }
   }
 
-  async function joinCall(meetingId, withVideo) {
+  // `options`: { title, calleeName, ringing } from Lyr Chat, which knows who it's calling.
+  async function joinCall(meetingId, withVideo, options = {}) {
     if (call) {
       if (call.meetingId === meetingId) return showCall();
       await leaveCall();
     }
-    toast('Connecting…');
-    const data = await api('POST', `/meetings/${encodeURIComponent(meetingId)}/join`, meet.key ? { k: meet.key } : undefined);
-    const sdk = await import('./chime-sdk.js');
-    const logger = new sdk.ConsoleLogger('lyrsoft-meet', sdk.LogLevel.WARN);
-    const deviceController = new sdk.DefaultDeviceController(logger);
-    const session = new sdk.DefaultMeetingSession(new sdk.MeetingSessionConfiguration(data.chime.meeting, data.chime.attendee), logger, deviceController);
-    const av = session.audioVideo;
     const me = getMe();
     call = {
       meetingId,
-      title: data.meeting.title,
-      joinUrl: data.meeting.guestUrl || data.meeting.joinUrl,
-      conv: data.conv || data.meeting.conv,
-      meeting: data.meeting,
+      title: options.title || 'Call',
+      titleFixed: Boolean(options.title),
+      calleeName: options.calleeName || null,
+      ringing: Boolean(options.ringing),
+      joinUrl: '',
+      conv: null,
+      meeting: null,
       chatOpen: false,
       chatUnread: 0,
       chatView: null,
-      names: data.names || {},
-      session,
-      av,
-      selfId: data.chime.attendee.AttendeeId,
+      names: {},
+      session: null,
+      av: null,
+      selfId: null,
       people: new Map(),
       muted: false,
       camera: false,
+      wantVideo: Boolean(withVideo),
       facing: 'user', // front camera first
       cameraDeviceId: null,
       cameraCount: null,
       sharing: false,
       contentTileId: null,
       minimized: false,
-      status: 'Connecting…',
+      speaker: Boolean(withVideo), // video calls on the loudspeaker, voice calls on the earpiece
+      route: null,
+      started: false,
+      connectedAt: null,
+      reconnecting: false,
+      poor: false,
+      me,
     };
+    const mine = call;
+    renderCall();
+    try {
+      await connect(mine);
+    } catch (error) {
+      if (call === mine) cleanupCall();
+      throw error;
+    }
+    if (call !== mine) return;
+    await startCallAudio();
+    call.clock = setInterval(() => {
+      const node = call && !call.minimized && callRoot().querySelector('.call-status');
+      if (node) node.textContent = statusText();
+    }, 1000);
+    keepAwake();
+    if (callRoute) history.replaceState(null, '', `#/meet/${encodeURIComponent(meetingId)}`);
+    render();
+    onCallChange(callInfo());
+    poke();
+  }
+
+  // Joins (or rejoins) the Chime meeting for `target`, keeping the call screen as it is.
+  async function connect(target) {
+    const data = await api('POST', `/meetings/${encodeURIComponent(target.meetingId)}/join`, meet.key ? { k: meet.key } : undefined);
+    if (call !== target) return;
+    Object.assign(target, {
+      joinUrl: data.meeting.guestUrl || data.meeting.joinUrl,
+      conv: target.conv || data.conv || data.meeting.conv,
+      meeting: data.meeting,
+      names: data.names || {},
+    });
+    if (!target.titleFixed) target.title = data.meeting.title;
+    const sdk = await import('./chime-sdk.js');
+    const logger = new sdk.ConsoleLogger('lyrsoft-meet', sdk.LogLevel.ERROR);
+    const deviceController = new sdk.DefaultDeviceController(logger);
+    const config = new sdk.MeetingSessionConfiguration(data.chime.meeting, data.chime.attendee);
+    // On a weak connection a paused video keeps its last picture instead of going black.
+    config.keepLastFrameWhenPaused = true;
+    // Chime retries for this long by itself; after that we rejoin from scratch (rejoin()).
+    config.reconnectTimeoutMs = 45_000;
+    const session = new sdk.DefaultMeetingSession(config, logger, deviceController);
+    const av = session.audioVideo;
+    const live = () => call === target && target.av === av;
+    const me = target.me;
+    target.session = session;
+    target.av = av;
+    target.selfId = data.chime.attendee.AttendeeId;
+    for (const [id, p] of target.people) if (p.local && id !== target.selfId) target.people.delete(id);
+
     const personFor = (attendeeId, externalUserId) => {
       // Content shares join as "<attendeeId>#content"; they aren't people.
       if (attendeeId.includes('#content')) return null;
-      if (!call.people.has(attendeeId)) {
+      if (!target.people.has(attendeeId)) {
         const email = externalUserId || '';
-        call.people.set(attendeeId, { attendeeId, email, name: attendeeId === call.selfId ? me.name || me.email : nameOf(email, call.names), local: attendeeId === call.selfId });
+        target.people.set(attendeeId, { attendeeId, email, name: attendeeId === target.selfId ? me.name || me.email : nameOf(email, target.names), local: attendeeId === target.selfId });
       }
-      return call.people.get(attendeeId);
+      return target.people.get(attendeeId);
     };
-    personFor(call.selfId, me.email);
+    personFor(target.selfId, me.email);
 
     av.realtimeSubscribeToAttendeeIdPresence((attendeeId, present, externalUserId) => {
-      if (!call) return;
-      if (!present) call.people.delete(attendeeId);
-      else {
+      if (!live()) return;
+      if (!present) {
+        if (attendeeId === target.selfId) return;
+        target.people.delete(attendeeId);
+      } else {
         const person = personFor(attendeeId, externalUserId);
-        if (person) {
+        if (person && !person.subscribed) {
+          person.subscribed = true;
           av.realtimeSubscribeToVolumeIndicator(attendeeId, (_id, volume, muted) => {
-            if (!call?.people.has(attendeeId)) return;
-            const p = call.people.get(attendeeId);
-            const speaking = (volume || 0) > 0.15;
+            if (!live() || !target.people.has(attendeeId)) return;
+            const p = target.people.get(attendeeId);
+            const speaking = (volume || 0) > 0.12;
             if (p.speaking !== speaking || p.muted !== Boolean(muted)) {
               Object.assign(p, { speaking, muted: Boolean(muted) });
               renderTiles();
@@ -352,18 +572,20 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
           });
         }
       }
-      call.status = `${call.people.size} in call`;
+      if (target.people.size > 1) {
+        target.ringing = false;
+        target.connectedAt ||= Date.now();
+      }
       renderCall();
       onCallChange(callInfo());
     });
 
     av.addObserver({
       videoTileDidUpdate(tile) {
-        if (!call || !tile.boundAttendeeId) return;
-        renderCall();
+        if (!live() || !tile.boundAttendeeId) return;
         if (tile.isContent) {
-          call.contentTileId = tile.tileId;
-          renderTiles();
+          target.contentTileId = tile.tileId;
+          renderCall();
           let video = callRoot().querySelector('.call-content video');
           if (!video) {
             callRoot().querySelector('.call-content').innerHTML = '<video autoplay playsinline muted></video><span class="tile-name">Shared screen</span>';
@@ -375,35 +597,80 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         const person = personFor(tile.boundAttendeeId, tile.boundExternalUserId);
         if (!person) return;
         person.tileId = tile.tileId;
-        renderTiles();
+        person.paused = Boolean(tile.paused) && !tile.localTile;
+        renderCall();
         const video = callRoot().querySelector(`[data-attendee="${CSS.escape(tile.boundAttendeeId)}"] video`);
-        if (video) av.bindVideoElement(tile.tileId, video);
-        video?.classList.toggle('mirror', Boolean(tile.localTile) && call.facing !== 'environment');
+        if (video) {
+          av.bindVideoElement(tile.tileId, video);
+          video.play?.().catch(() => {});
+        }
+        video?.classList.toggle('mirror', Boolean(tile.localTile) && target.facing !== 'environment');
+        poke();
       },
       videoTileWasRemoved(tileId) {
-        if (!call) return;
-        if (call.contentTileId === tileId) {
-          call.contentTileId = null;
+        if (!live()) return;
+        if (target.contentTileId === tileId) {
+          target.contentTileId = null;
           callRoot().querySelector('.call-content').innerHTML = '';
         }
-        for (const person of call.people.values()) if (person.tileId === tileId) person.tileId = null;
-        renderTiles();
-      },
-      audioVideoDidStart() {
-        if (!call) return;
-        call.status = `${call.people.size} in call`;
+        for (const person of target.people.values()) if (person.tileId === tileId) Object.assign(person, { tileId: null, paused: false });
         renderCall();
       },
+      audioVideoDidStartConnecting(reconnecting) {
+        if (!live() || !reconnecting) return;
+        target.reconnecting = true;
+        renderCall();
+      },
+      audioVideoDidStart() {
+        if (!live()) return;
+        target.started = true;
+        target.reconnecting = false;
+        target.poor = false;
+        renderCall();
+        resumeMedia();
+      },
       audioVideoDidStop(status) {
-        if (!call) return;
+        if (!live()) return;
         const code = status?.statusCode?.();
-        cleanupCall();
-        // 1 = MeetingSessionStatusCode.Left (you left); anything else (meeting ended, network) is worth saying.
-        if (code !== undefined && code !== 1) toast('The call ended.');
+        if (code === undefined || FINAL_CODES.has(code)) {
+          cleanupCall();
+          if (code === 2) toast('You joined this call on another device.');
+          else if (code === 5) toast('The call ended.');
+          else if (code !== 1 && code !== undefined) toast('The call ended.');
+          return;
+        }
+        // The connection dropped for good (network change, phone asleep…): join again by ourselves.
+        rejoin(target);
+      },
+      connectionDidBecomePoor() {
+        if (!live()) return;
+        target.poor = true;
+        renderCall();
+      },
+      connectionDidSuggestStopVideo() {
+        if (!live()) return;
+        target.poor = true;
+        // Send a lighter picture rather than stopping it.
+        try {
+          av.setVideoMaxBandwidthKbps(250);
+        } catch {}
+        renderCall();
+      },
+      connectionDidBecomeGood() {
+        if (!live()) return;
+        target.poor = false;
+        try {
+          av.setVideoMaxBandwidthKbps(800);
+        } catch {}
+        renderCall();
+      },
+      videoSendDidBecomeUnavailable() {
+        if (!live()) return;
+        toast('Too many cameras on in this call. Others can still hear you.');
       },
       contentShareDidStop() {
-        if (!call) return;
-        call.sharing = false;
+        if (!live()) return;
+        target.sharing = false;
         renderCall();
       },
     });
@@ -416,63 +683,106 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     } catch {
       toast('Microphone blocked. Allow it in your browser’s site settings to talk.');
     }
-    await av.bindAudioElement(callRoot().querySelector('.call-audio'));
+    if (target.muted) av.realtimeMuteLocalAudio();
+    const audio = callRoot().querySelector('.call-audio');
+    await av.bindAudioElement(audio);
+    // A smooth, light picture: 640×480 at 15 fps holds up on phone data much better than HD.
+    try {
+      av.chooseVideoInputQuality(640, 480, 15);
+      av.setVideoMaxBandwidthKbps(800);
+    } catch {}
     av.start();
-    if (withVideo) await toggleCamera();
-    if (callRoute) history.replaceState(null, '', `#/meet/${encodeURIComponent(meetingId)}`);
-    render();
-    onCallChange(callInfo());
-  }
-
-  const callInfo = () => (call ? { meetingId: call.meetingId, people: call.people.size, conv: call.conv } : null);
-
-  // Cameras: phones have a front ("user") and a rear ("environment") one. Asking by facing mode works
-  // on phones whatever the cameras are called; computers with one camera just get that one.
-  async function startCamera(facing) {
-    const { av } = call;
-    try {
-      await av.startVideoInput({ facingMode: { exact: facing } });
-    } catch {
-      // No camera facing that way (most computers): use the next camera in the list instead.
-      const cameras = await av.listVideoInputDevices();
-      if (!cameras.length) throw new Error('No camera found.');
-      const current = call.cameraDeviceId;
-      const next = cameras[(cameras.findIndex((c) => c.deviceId === current) + 1) % cameras.length] || cameras[0];
-      await av.startVideoInput(next.deviceId);
-      call.cameraDeviceId = next.deviceId;
+    if (!live()) return;
+    if (target.wantVideo) {
+      target.camera = false;
+      await toggleCamera();
     }
-    call.facing = facing;
-    call.cameraCount = (await av.listVideoInputDevices().catch(() => [])).length;
   }
 
-  async function toggleCamera() {
-    const { av } = call;
+  // Joins again after the connection was lost, with a few tries spaced out; waits for the internet
+  // to come back first. The other person's screen shows "Reconnecting…" meanwhile.
+  async function rejoin(target) {
+    if (target.rejoining) return;
+    target.rejoining = true;
+    target.reconnecting = true;
+    const old = target.av;
+    target.av = null; // ignore the old session from now on
     try {
-      if (call.camera) {
-        av.stopLocalVideoTile();
-        await av.stopVideoInput();
-        call.camera = false;
-      } else {
-        await startCamera(call.facing || 'user');
-        av.startLocalVideoTile();
-        call.camera = true;
-      }
-    } catch (error) {
-      toast(error.message === 'No camera found.' ? 'No camera found.' : 'Camera blocked. Allow it in your browser’s site settings.');
+      old?.stopLocalVideoTile();
+      old?.stopVideoInput();
+      old?.stopAudioInput();
+      old?.stop();
+    } catch {}
+    // Everyone else is listed again as the new connection reports them.
+    for (const [id, p] of target.people) if (!p.local) target.people.delete(id);
+    for (const p of target.people.values()) Object.assign(p, { tileId: null, paused: false, subscribed: false });
+    target.contentTileId = null;
+    target.sharing = false;
+    renderCall();
+    for (const wait of REJOIN_WAITS) {
+      if (call !== target) return;
+      if (navigator.onLine === false) await new Promise((resolve) => {
+        const done = () => {
+          window.removeEventListener('online', done);
+          resolve();
+        };
+        window.addEventListener('online', done);
+        setTimeout(done, 30_000);
+      });
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (call !== target) return;
+      try {
+        target.wantVideo = target.camera || target.wantVideo;
+        await connect(target);
+        target.rejoining = false;
+        return;
+      } catch {}
+    }
+    if (call === target) {
+      toast('Connection lost. The call ended.');
+      cleanupCall();
+    }
+  }
+
+  const callInfo = () => (call ? { meetingId: call.meetingId, people: call.people.size, conv: call.conv, reconnecting: Boolean(call.reconnecting) } : null);
+
+  // ---- sound: earpiece, loudspeaker or headset
+
+  async function startCallAudio() {
+    if (!call) return;
+    if (await hasNativeAudio()) {
+      const app = NativeApp();
+      try {
+        const r = await app.callStart({ video: call.wantVideo, speaker: call.speaker, title: call.calleeName || call.title });
+        if (call) Object.assign(call, { route: r?.route || null, speaker: Boolean(r?.speaker), native: true });
+      } catch {}
+      if (!hangupListener) hangupListener = app.addListener?.('hangup', () => leaveCall());
+    } else if (call.speaker) {
+      // Browsers: a video call starts on the loudspeaker where the browser can choose it.
+      call.speaker = false;
+      await toggleSpeaker(true);
     }
     renderCall();
-    mirrorSelf();
   }
 
-  // Loudspeaker. Where the browser can choose where sound plays (Chrome, Edge and Android Chrome) and
-  // lists a loudspeaker, Speaker switches the call to it and back. Elsewhere (iPhone and most phones,
-  // which don't name their outputs) it makes the call louder instead: the call's audio goes through Web
-  // Audio with a gain and a limiter, so voices are boosted without crackling.
-  async function toggleSpeaker() {
+  // Speaker. In the Lyr Chat app it switches between the earpiece (or headset) and the loudspeaker,
+  // like a phone call. In browsers that can choose where sound plays (Chrome, Edge, Android Chrome) it
+  // picks the loudspeaker; elsewhere it makes the call louder through Web Audio with a limiter.
+  async function toggleSpeaker(quiet = false) {
     const on = !call.speaker;
+    if (call.native) {
+      try {
+        const r = await NativeApp().callSpeaker({ on });
+        Object.assign(call, { speaker: Boolean(r?.speaker), route: r?.route || null });
+        if (!quiet) toast(call.speaker ? 'Speaker on' : call.route === 'bluetooth' ? 'Bluetooth' : call.route === 'headset' ? 'Headset' : 'Earpiece');
+      } catch {
+        toast('Couldn’t switch the speaker.');
+      }
+      return renderCall();
+    }
     const audio = callRoot().querySelector('.call-audio');
     let switched = false;
-    if (typeof audio?.setSinkId === 'function') {
+    if (typeof audio?.setSinkId === 'function' && call.av) {
       try {
         const outputs = await call.av.listAudioOutputDevices();
         const target = on ? outputs.find((d) => /speaker/i.test(d.label)) : outputs.find((d) => /earpiece|receiver|handset/i.test(d.label)) || outputs.find((d) => d.deviceId === 'default');
@@ -482,9 +792,10 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         }
       } catch {}
     }
-    setBoost(on && !switched);
+    // Computers have only one output anyway: there Speaker just means louder.
+    setBoost(on && !switched && !quiet);
     call.speaker = on;
-    toast(on ? (switched ? 'Speaker on' : 'Loud volume on') : 'Speaker off');
+    if (!quiet) toast(on ? (switched ? 'Speaker on' : 'Loud volume on') : 'Speaker off');
     renderCall();
   }
 
@@ -510,8 +821,94 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
       audio.muted = true;
       call.boost = ctx;
     } catch {
-      toast('This browser can’t make the call louder. Use your phone’s volume buttons.');
+      toast('This browser can’t make the call louder. Use your volume buttons.');
     }
+  }
+
+  // ---- keeping the call alive
+
+  // The screen stays on during a call (browsers with Wake Lock; the app does this natively).
+  async function keepAwake() {
+    if (!call || document.hidden || call.wakeLock) return;
+    try {
+      call.wakeLock = await navigator.wakeLock?.request('screen');
+      call.wakeLock?.addEventListener?.('release', () => call && (call.wakeLock = null));
+    } catch {}
+  }
+
+  // Back in the app: start any paused video or sound again, and the camera if the phone stopped it.
+  function resumeMedia() {
+    if (!call) return;
+    for (const media of callRoot().querySelectorAll('video, audio')) {
+      if (media.paused && media.srcObject) media.play().catch(() => {});
+    }
+    call.boost?.resume?.().catch?.(() => {});
+    const local = call.av?.getLocalVideoTile?.()?.state?.()?.boundVideoStream;
+    const ended = local?.getVideoTracks?.().some((t) => t.readyState === 'ended');
+    if (call.camera && ended) {
+      call.camera = false;
+      toggleCamera();
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !call) return;
+    resumeMedia();
+    keepAwake();
+    poke();
+  });
+  window.addEventListener('online', () => call && renderCall());
+  window.addEventListener('offline', () => {
+    if (!call) return;
+    call.reconnecting = true;
+    renderCall();
+  });
+
+  // ---- camera
+
+  // Cameras: phones have a front ("user") and a rear ("environment") one. Asking by facing mode works
+  // on phones whatever the cameras are called; computers with one camera just get that one.
+  async function startCamera(facing) {
+    const { av } = call;
+    try {
+      await av.startVideoInput({ facingMode: { exact: facing } });
+    } catch {
+      // No camera facing that way (most computers): use the next camera in the list instead.
+      const cameras = await av.listVideoInputDevices();
+      if (!cameras.length) throw new Error('No camera found.');
+      const current = call.cameraDeviceId;
+      const next = cameras[(cameras.findIndex((c) => c.deviceId === current) + 1) % cameras.length] || cameras[0];
+      await av.startVideoInput(next.deviceId);
+      call.cameraDeviceId = next.deviceId;
+    }
+    call.facing = facing;
+    call.cameraCount = (await av.listVideoInputDevices().catch(() => [])).length;
+  }
+
+  async function toggleCamera() {
+    const { av } = call;
+    if (!av) return;
+    try {
+      if (call.camera) {
+        av.stopLocalVideoTile();
+        await av.stopVideoInput();
+        call.camera = false;
+        call.wantVideo = false;
+      } else {
+        await startCamera(call.facing || 'user');
+        av.startLocalVideoTile();
+        call.camera = true;
+        call.wantVideo = true;
+        // Like WhatsApp: turning video on in a call on the earpiece moves it to the loudspeaker.
+        if (call.native && !call.speaker && call.route === 'earpiece') await toggleSpeaker(true);
+      }
+      if (call.native) NativeApp().callVideo?.({ on: call.camera, title: call.calleeName || call.title }).catch(() => {});
+    } catch (error) {
+      toast(error.message === 'No camera found.' ? 'No camera found.' : 'Camera blocked. Allow it in your settings.');
+    }
+    renderCall();
+    mirrorSelf();
+    poke();
   }
 
   // Switches between the front and rear camera while the video keeps going.
@@ -533,7 +930,7 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
 
   // Your own front-camera picture is mirrored, like a mirror; the rear camera isn't, so text reads right.
   function mirrorSelf() {
-    const self = call && callRoot().querySelector(`[data-attendee="${CSS.escape(call.selfId)}"] video`);
+    const self = call && callRoot().querySelector(`[data-attendee="${CSS.escape(call.selfId || '')}"] video`);
     self?.classList.toggle('mirror', call.facing !== 'environment');
   }
 
@@ -555,17 +952,21 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
 
   function cleanupCall() {
     if (!call) return;
-    const { av, chatView, meetingId, boost } = call;
+    const { av, chatView, meetingId, boost, clock: timer, hideTimer, wakeLock, native } = call;
     boost?.close().catch(() => {});
+    clearInterval(timer);
+    clearTimeout(hideTimer);
+    wakeLock?.release?.().catch?.(() => {});
+    if (native) NativeApp()?.callEnd?.().catch(() => {});
     call = null;
     onCallChange(null, meetingId);
     if (chatView?.el?.closest('#call-root')) chatView.unmount();
     if (chatView) chatView.onNewMessage = () => {};
     try {
-      av.stopLocalVideoTile();
-      av.stopVideoInput();
-      av.stopAudioInput();
-      av.stopContentShare();
+      av?.stopLocalVideoTile();
+      av?.stopVideoInput();
+      av?.stopAudioInput();
+      av?.stopContentShare();
     } catch {}
     renderCall();
     render();
@@ -575,7 +976,7 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     if (!call) return;
     const { av } = call;
     try {
-      av.stop();
+      av?.stop();
     } catch {}
     cleanupCall();
   }
@@ -584,22 +985,56 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     if (!call) return;
     call.minimized = false;
     renderCall();
+    render();
+    poke();
+  }
+
+  // Lyr Chat says when the person it's calling hasn't picked up yet.
+  function setRinging(ringing) {
+    if (!call) return;
+    call.ringing = Boolean(ringing) && call.people.size <= 1;
+    renderCall();
   }
 
   async function onCallClick(event) {
+    if (!call) return;
     const button = event.target.closest('[data-call]');
-    if (!button || !call) return;
+    if (!button) {
+      // Tapping the picture shows or hides the buttons; tapping a minimized call opens it.
+      if (call.minimized) return showCall();
+      if (call.moreOpen && !event.target.closest('.call-more')) {
+        call.moreOpen = false;
+        return renderCall();
+      }
+      if (event.target.closest('.call-stage') && !event.target.closest('.call-tile.pip')) {
+        if (call.controlsHidden) poke();
+        else if (anyVideo() && layoutOf() !== 'grid') {
+          clearTimeout(call.hideTimer);
+          call.controlsHidden = true;
+          renderCall();
+        }
+      }
+      return;
+    }
     const action = button.dataset.call;
+    if (action !== 'more' && button.closest('.call-more')) call.moreOpen = false;
+    poke();
     if (action === 'mic') {
+      if (!call.av) return;
       call.muted ? call.av.realtimeUnmuteLocalAudio() : call.av.realtimeMuteLocalAudio();
       call.muted = !call.muted;
+      navigator.vibrate?.(15);
       renderCall();
     } else if (action === 'camera') await toggleCamera();
     else if (action === 'flip') await flipCamera();
     else if (action === 'speaker') await toggleSpeaker();
     else if (action === 'share') await toggleShare();
     else if (action === 'record') await toggleRecording();
-    else if (action === 'invite') {
+    else if (action === 'more') {
+      call.moreOpen = !call.moreOpen;
+      renderCall();
+    } else if (action === 'invite') {
+      renderCall();
       if (call.meeting?.canManage) await promptInvite(call.meeting);
       else await copy(call.joinUrl, 'Invite link copied. Ask the host to invite people who aren’t on the list.');
     }
@@ -609,10 +1044,13 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
       call.minimized = true;
       call.chatOpen = false;
       renderCall();
+      render();
     }
     else if (action === 'minimize') {
       call.minimized = !call.minimized;
+      call.moreOpen = false;
       renderCall();
+      render();
     } else if (action === 'leave') await leaveCall();
   }
 
@@ -798,7 +1236,7 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
   };
 
   // Leaving the page mid-call ends it cleanly for everyone else.
-  window.addEventListener('pagehide', () => call?.av.stop());
+  window.addEventListener('pagehide', () => call?.av?.stop());
 
   return {
     load,
@@ -809,11 +1247,12 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     // A small "back to call" bar on every page while a call is minimized.
     banner: () =>
       call && call.minimized
-        ? `<button class="call-return" data-click="meet-show-call">📹 In call: ${esc(call.title)} · Return</button>`
+        ? `<button class="call-return" data-click="meet-show-call">📹 In call: ${esc(call.calleeName || call.title)} · Tap to return</button>`
         : '',
     clickActions,
     formActions,
-    joinCall: (meetingId, withVideo) => joinCall(meetingId, withVideo),
+    joinCall: (meetingId, withVideo, options) => joinCall(meetingId, withVideo, options),
+    setRinging: (ringing) => setRinging(ringing),
     leaveCall: () => leaveCall(),
     showCall: () => showCall(),
     currentCall: () => callInfo(),

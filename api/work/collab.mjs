@@ -377,6 +377,8 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       requests: requests.sort(byRecent),
       contacts,
       requestCount: requests.length,
+      // I answer the official accounts (Lyrsoft's support account): the app shows an inbox per project.
+      officialInbox: me.email === String(supportEmail || reportTo || '').toLowerCase(),
       unreadCount: [...channels, ...groups, ...dms].filter((c) => c.unread && !c.archived).length,
     };
   });
@@ -458,7 +460,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   });
 
   route('GET', '/chat/official', async () => ({
-    accounts: OFFICIAL_ACCOUNTS.map(({ id, name, url, about }) => ({ id, name, url, about })),
+    accounts: OFFICIAL_ACCOUNTS.map(({ id, name, url, about, logo }) => ({ id, name, url, about, logo })),
   }));
 
   function dmOut(me, meta, contact) {

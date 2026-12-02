@@ -144,6 +144,7 @@ function parseRoute() {
   if (parts[0] === 'chat' && parts[1]) return { view: 'chat', conv: parts[1], params };
   if (['calls', 'contacts', 'requests', 'new', 'group', 'settings', 'lyrbot', 'starred', 'archived'].includes(parts[0])) return { view: parts[0], params };
   if (parts[0] === 'join' && parts[1]) return { view: 'join', code: parts[1], params };
+  if (parts[0] === 'official' && parts[1]) return { view: 'official', official: parts[1], params };
   if (parts[0] === 'call' && parts[1]) return { view: 'incoming', callId: parts[1], params };
   if (parts[0] === 'meet' && parts[1]) return { view: 'meet', meetingId: parts[1], params };
   return { view: 'chats', params };
@@ -749,19 +750,31 @@ function renderSide() {
   const side = app.querySelector('.lc-side');
   if (!side) return;
   const v = S.route.view;
-  const body = { calls: callsHtml, contacts: contactsHtml, settings: settingsHtml, requests: requestsHtml, new: newChatHtml, group: newGroupHtml, starred: starredHtml, archived: archivedHtml }[v] || chatsHtml;
+  const body = { calls: callsHtml, contacts: contactsHtml, settings: settingsHtml, requests: requestsHtml, new: newChatHtml, group: newGroupHtml, starred: starredHtml, archived: archivedHtml, official: officialInboxHtml }[v] || chatsHtml;
   side.innerHTML = body() + tabs();
 }
 
 // Official accounts (one per Lyr project) wear a verified mark, like a verified business on WhatsApp.
 const VERIFIED = '<i class="lc-verified" title="Official account" aria-label="Official account"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m12 1.5 2.6 1.9 3.2-.1 1 3 2.6 1.9-1 3.1 1 3.1-2.6 1.9-1 3-3.2-.1L12 22.5l-2.6-1.9-3.2.1-1-3-2.6-1.9 1-3.1-1-3.1 2.6-1.9 1-3 3.2.1z"/><path d="m8 12.2 2.7 2.7L16.2 9.4" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></i>';
-const officialAvatar = (name) => `<span class="avatar lc-av lc-official-av" aria-hidden="true">${initial(name)}</span>`;
+const officialById = (id) => (S.official || []).find((a) => a.id === id) || null;
+// An official account's picture: its project logo (falls back to the initial until the list loads).
+const officialAvatar = (name, id) => {
+  const a = officialById(id);
+  return a?.logo
+    ? `<span class="avatar lc-av lc-official-av has-logo" aria-hidden="true"><img src="${esc(a.logo)}" alt="" loading="lazy" /></span>`
+    : `<span class="avatar lc-av lc-official-av" aria-hidden="true">${initial(name)}</span>`;
+};
+// The team's side of an official chat: the visitor's picture with the project's logo in the corner.
+const officialCorner = (id) => {
+  const a = officialById(id);
+  return a?.logo ? `<img class="lc-av-corner" src="${esc(a.logo)}" alt="" title="${esc(a.name)}" />` : '';
+};
 
 function convRow(c) {
   const icon = c.type === 'group' ? '👥' : c.type === 'ws' ? '🏢' : '';
   const name = c.title || 'Chat';
   const visitorSide = c.official && c.request !== 'incoming' && !c.with;
-  const avatar = icon ? `<span class="avatar lc-av group" aria-hidden="true">${icon}</span>` : visitorSide ? officialAvatar(name) : avatarHtml({ name }, 'avatar lc-av');
+  const avatar = icon ? `<span class="avatar lc-av group" aria-hidden="true">${icon}</span>` : visitorSide ? officialAvatar(name, c.official) : `${avatarHtml({ name }, 'avatar lc-av')}${c.official ? officialCorner(c.official) : ''}`;
   const active = c.type === 'dm' && c.activeAt && Date.now() - Date.parse(c.activeAt) < 2 * 60_000;
   const current = S.route.conv === c.id;
   return `<a class="lc-row${c.unread ? ' unread' : ''}${current ? ' current' : ''}" href="#/chat/${encodeURIComponent(c.id)}">
@@ -791,7 +804,7 @@ function chatsListHtml() {
   const bot = !q || 'lyrbot ai help'.includes(q)
     ? `<a class="lc-row lc-bot-row${S.route.view === 'lyrbot' ? ' current' : ''}" href="#/lyrbot">${lyrbotAvatar()}<span class="lc-row-main"><b>Lyrbot <span class="lc-bot-tag">AI</span></b><small>${esc(lyrbotSnippet())}</small></span></a>`
     : '';
-  return `${pushHint}${requests}${archivedRow}${bot}${onChat}${rows.map(convRow).join('') || `<div class="lc-empty"><p>${q ? 'No chats match.' : 'No chats yet.'}</p><a class="btn primary" href="#/new">Start a chat</a></div>`}`;
+  return `${pushHint}${officialStripHtml(q)}${requests}${archivedRow}${bot}${onChat}${rows.map(convRow).join('') || `<div class="lc-empty"><p>${q ? 'No chats match.' : 'No chats yet.'}</p><a class="btn primary" href="#/new">Start a chat</a></div>`}`;
 }
 
 function archivedHtml() {
@@ -830,7 +843,7 @@ function chatsHtml() {
 function patchList() {
   const list = app.querySelector('.lc-list');
   if (list && ['chats', 'chat', 'lyrbot', 'join'].includes(S.route.view)) list.innerHTML = chatsListHtml();
-  else if (['requests', 'archived'].includes(S.route.view)) renderSide();
+  else if (['requests', 'archived', 'official'].includes(S.route.view)) renderSide();
   const tabsNode = app.querySelector('.lc-tabs');
   if (tabsNode) tabsNode.outerHTML = tabs();
 }
@@ -879,15 +892,48 @@ function officialHtml(q = '') {
   const list = (S.official || []).filter((a) => !q || a.name.toLowerCase().includes(q) || a.about.toLowerCase().includes(q));
   if (!list.length) return '';
   return `<h2 class="lc-section">Official accounts</h2>${list
-    .map((a) => `<a class="lc-row" href="#/new?to=support&site=${encodeURIComponent(a.id)}">${officialAvatar(a.name)}<span class="lc-row-main"><b>${esc(a.name)}${VERIFIED}</b><small>${esc(a.about)}</small></span></a>`)
+    .map((a) => `<a class="lc-row" href="#/new?to=support&site=${encodeURIComponent(a.id)}">${officialAvatar(a.name, a.id)}<span class="lc-row-main"><b>${esc(a.name)}${VERIFIED}</b><small>${esc(a.about)}</small></span></a>`)
     .join('')}`;
 }
 
 async function loadOfficial() {
   try {
     S.official = (await api('GET', '/chat/official')).accounts;
-    if (S.route.view === 'new') renderSide();
+    if (['new', 'official'].includes(S.route.view)) renderSide();
+    else patchList();
+    patchConvHead();
   } catch {}
+}
+
+// Chats with one official account. Visitors have at most one; the team has one per visitor.
+const officialChats = (id) => [...(S.list?.requests || []), ...(S.list?.dms || [])].filter((c) => c.official === id);
+
+// The official accounts, as a row of logos at the top of Chats (like WhatsApp's status row). For
+// visitors a logo opens that project's chat (starting it the first time); for the team (who answer
+// the official accounts) it opens that project's inbox, with a count of unread chats.
+function officialStripHtml(q) {
+  const list = (S.official || []).filter((a) => !q || a.name.toLowerCase().includes(q));
+  if (!list.length || !S.list) return '';
+  const inbox = S.list.officialInbox;
+  const items = list.map((a) => {
+    const chats = officialChats(a.id);
+    const mine = inbox ? null : chats.find((c) => !c.with);
+    const unread = inbox ? chats.filter((c) => c.unread || c.request === 'incoming').length : mine?.unread ? 1 : 0;
+    const href = inbox ? `#/official/${encodeURIComponent(a.id)}` : mine ? `#/chat/${encodeURIComponent(mine.id)}` : `#/new?to=support&site=${encodeURIComponent(a.id)}`;
+    const title = inbox ? `${a.name}: ${chats.length} chat${chats.length === 1 ? '' : 's'}` : `Chat with the official ${a.name} account`;
+    return `<a class="lc-strip-item" href="${href}" title="${esc(title)}"><span class="lc-strip-logo">${a.logo ? `<img src="${esc(a.logo)}" alt="" />` : initial(a.name)}${unread ? `<b class="lc-badge">${unread}</b>` : ''}</span><small>${esc(a.name)}</small></a>`;
+  });
+  return `<div class="lc-official-strip"><h2 class="lc-section">${inbox ? 'Official inboxes' : 'Official accounts'}</h2><div class="lc-strip">${items.join('')}</div></div>`;
+}
+
+// #/official/<id> (the team): every visitor's chat with that project's official account.
+function officialInboxHtml() {
+  const a = officialById(S.route.official);
+  const rows = officialChats(S.route.official).sort((x, y) => String(y.lastMessageAt || '').localeCompare(String(x.lastMessageAt || '')));
+  return `${sideHead(a ? a.name : 'Official account', '', '#/')}
+    <div class="lc-official-head">${a ? officialAvatar(a.name, a.id) : ''}<div><b>${esc(a?.name || '')}${VERIFIED}</b><small>${esc(a?.about || '')}</small></div></div>
+    <p class="lc-note">People who wrote to the official ${esc(a?.name || '')} account. They see your replies as ${esc(a?.name || 'the official account')}, never your name or email.</p>
+    <div class="lc-list">${rows.map(convRow).join('') || '<div class="lc-empty"><p>No chats with this account yet.</p></div>'}</div>`;
 }
 
 // My Lyr affiliate code (Lyrcloud's account API): the invite link and Settings → Invite & earn use it.
@@ -1162,7 +1208,7 @@ function convHeadHtml(id) {
   const view = views.get(id);
   const sub = c.type === 'group' ? `${c.members} members${c.isAdmin ? ' · you’re an admin' : ''}` : c.type === 'ws' ? 'Team channel' : view?.activeText() || '';
   const visitorSide = c.official && c.request !== 'incoming' && !c.with;
-  const avatar = c.type === 'group' ? '<span class="avatar lc-av group" aria-hidden="true">👥</span>' : c.type === 'ws' ? '<span class="avatar lc-av group" aria-hidden="true">🏢</span>' : visitorSide ? officialAvatar(c.title) : avatarHtml({ name: c.title }, 'avatar lc-av');
+  const avatar = c.type === 'group' ? '<span class="avatar lc-av group" aria-hidden="true">👥</span>' : c.type === 'ws' ? '<span class="avatar lc-av group" aria-hidden="true">🏢</span>' : visitorSide ? officialAvatar(c.title, c.official) : `<span class="lc-av-wrap">${avatarHtml({ name: c.title }, 'avatar lc-av')}${c.official ? officialCorner(c.official) : ''}</span>`;
   const callButtons = ['dm', 'group'].includes(c.type)
     ? `<button class="lc-icon" data-act="call" data-conv="${esc(id)}" data-video="0"${c.canCall ? '' : ' disabled'} title="${c.canCall ? 'Voice call' : 'Calls work once they accept your request'}" aria-label="Voice call">${icon('phone')}</button><button class="lc-icon" data-act="call" data-conv="${esc(id)}" data-video="1"${c.canCall ? '' : ' disabled'} title="${c.canCall ? 'Video call' : 'Calls work once they accept your request'}" aria-label="Video call">${icon('video')}</button>`
     : '';

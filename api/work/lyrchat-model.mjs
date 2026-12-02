@@ -57,13 +57,13 @@ export const supportSite = (site) => SUPPORT_SITES.find((s) => s.toLowerCase() =
 // a verified mark. Lyrsoft's support account answers them all; to it the chat reads "<visitor> · <project>".
 export const LYRCHAT_APP_URL = 'https://lyrsoft.com/download/lyrchat.apk';
 export const OFFICIAL_ACCOUNTS = [
-  { id: 'lyrsoft', name: 'Lyrsoft', site: 'Lyrsoft', url: 'https://lyrsoft.com', about: 'Web, mobile and cloud development, and the Lyrsoft app.' },
-  { id: 'lyrchat', name: 'Lyr Chat', site: 'Lyr Chat', url: 'https://lyrsoft.com/chat/', about: 'Help with Lyr Chat: chats, calls and the app.' },
-  { id: 'lyrcloud', name: 'Lyrcloud', site: 'Lyrcloud', url: 'https://www.lyrcloud.com', about: 'Domains, DNS, websites and edge hosting.' },
-  { id: 'lyrpay', name: 'Lyrpay', site: 'Lyrpay', url: 'https://lyrpay.com', about: 'Payments, balances and payouts.' },
-  { id: 'lyrshop', name: 'Lyrshop', site: 'Lyrshop', url: 'https://lyrshop.com', about: 'Orders, products and deliveries.' },
-  { id: 'lyrtrip', name: 'Lyrtrip', site: 'Lyrtrip', url: 'https://lyrtrip.com', about: 'Trips, flights and bookings.' },
-  { id: 'mrshihab', name: 'mrshihab.com', site: 'mrshihab.com', url: 'https://mrshihab.com', about: 'Questions about mrshihab.com.' },
+  { id: 'lyrsoft', logo: '/brand/official/lyrsoft.svg', name: 'Lyrsoft', site: 'Lyrsoft', url: 'https://lyrsoft.com', about: 'Web, mobile and cloud development, and the Lyrsoft app.' },
+  { id: 'lyrchat', logo: '/brand/official/lyrchat.png', name: 'Lyr Chat', site: 'Lyr Chat', url: 'https://lyrsoft.com/chat/', about: 'Help with Lyr Chat: chats, calls and the app.' },
+  { id: 'lyrcloud', logo: '/brand/official/lyrcloud.svg', name: 'Lyrcloud', site: 'Lyrcloud', url: 'https://www.lyrcloud.com', about: 'Domains, DNS, websites and edge hosting.' },
+  { id: 'lyrpay', logo: '/brand/official/lyrpay.svg', name: 'Lyrpay', site: 'Lyrpay', url: 'https://lyrpay.com', about: 'Payments, balances and payouts.' },
+  { id: 'lyrshop', logo: '/brand/official/lyrshop.svg', name: 'Lyrshop', site: 'Lyrshop', url: 'https://lyrshop.com', about: 'Orders, products and deliveries.' },
+  { id: 'lyrtrip', logo: '/brand/official/lyrtrip.png', name: 'Lyrtrip', site: 'Lyrtrip', url: 'https://lyrtrip.com', about: 'Trips, flights and bookings.' },
+  { id: 'mrshihab', logo: '/brand/official/mrshihab.jpg', name: 'mrshihab.com', site: 'mrshihab.com', url: 'https://mrshihab.com', about: 'Questions about mrshihab.com.' },
 ];
 export const officialAccount = (site) => {
   const s = String(site || '').trim().toLowerCase();

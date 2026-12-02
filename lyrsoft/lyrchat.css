@@ -1138,3 +1138,119 @@ body.lyrchat {
   gap: 8px;
   margin-bottom: 8px;
 }
+
+/* Official accounts: logos */
+.lc-official-av.has-logo {
+  overflow: hidden;
+  padding: 0;
+  background: #fff !important;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+.lc-official-av.has-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lc-av-wrap {
+  position: relative;
+}
+
+.lc-av-corner {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--surface, #fff);
+  border-radius: 50%;
+  background: #fff;
+  object-fit: cover;
+}
+
+/* The row of official account logos at the top of Chats */
+.lc-official-strip {
+  padding: 2px 0 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lc-official-strip .lc-section {
+  margin: 6px 16px 8px;
+}
+
+.lc-strip {
+  /* All seven fit across, on a phone too, so none hides off-screen. */
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 10px 6px;
+}
+
+.lc-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.lc-strip-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.lc-strip-logo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%, 56px);
+  height: auto;
+  aspect-ratio: 1;
+  padding: 2px;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg, #6247ea, #00c2ff, #25d366, #6247ea);
+  transition: transform 0.15s;
+}
+
+.lc-strip-logo img {
+  width: 100%;
+  height: 100%;
+  border: 2px solid var(--surface, #fff);
+  border-radius: 50%;
+  background: #fff;
+  object-fit: cover;
+}
+
+.lc-strip-item:hover .lc-strip-logo {
+  transform: scale(1.06);
+}
+
+.lc-strip-logo .lc-badge {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+}
+
+.lc-strip-item small {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-official-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 4px 16px 0;
+}
+
+.lc-official-head small {
+  display: block;
+  color: var(--muted);
+}

@@ -1036,12 +1036,12 @@ async function countUse(key, period = 'hour') {
 // Counts this IP's submissions in the current hour; false once over the limit.
 const underContactLimit = async (ip) => (await countUse(`contact#${ip}`)) <= CONTACT_LIMIT_PER_HOUR;
 
-// The leads board lives in a "Lyrsoft" workspace owned by the super admin, created with the first
+// The leads board lives in a "Lyrsoft Leads" workspace (not "Lyrsoft", which looked like a duplicate of the main one) owned by the super admin, created with the first
 // enquiry. If someone deletes the board or workspace, the next enquiry sets it up again.
 async function leadsLocation() {
   const config = await get('CONFIG', 'LEADS');
   if (config && (await get(`WS#${config.wsId}`, `BOARD#${config.boardId}`))) return config;
-  const { workspace, boardId } = await createWorkspace({ name: 'Lyrsoft', ownerEmail: SUPER_ADMIN_EMAIL, firstBoard: leadsBoard() });
+  const { workspace, boardId } = await createWorkspace({ name: 'Lyrsoft Leads', ownerEmail: SUPER_ADMIN_EMAIL, firstBoard: leadsBoard() });
   const location = { PK: 'CONFIG', SK: 'LEADS', wsId: workspace.wsId, boardId };
   await put(location);
   return location;

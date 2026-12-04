@@ -255,7 +255,7 @@ export function unsubscribePage(state, siteUrl, action = '') {
 }
 
 // A meeting invitation: who invited you, when (in the host's time zone), and a Join button.
-export function meetingInviteEmail({ title, hostName, hostEmail, when, durationMin, joinUrl, cancelled = false }, siteUrl) {
+export function meetingInviteEmail({ title, hostName, hostEmail, when, durationMin, joinUrl, appName = '', cancelled = false }, siteUrl) {
   const host = hostName ? `${hostName} (${hostEmail})` : hostEmail;
   if (cancelled) {
     const text = `${host} cancelled “${title}” (${when}).\n\n— Lyrsoft`;
@@ -266,14 +266,15 @@ export function meetingInviteEmail({ title, hostName, hostEmail, when, durationM
     });
     return { subject: `Cancelled: ${title}`, text, html };
   }
-  const text = `${host} invited you to a Lyrsoft meeting.
+  const where = appName ? `This meeting is on ${appName}: open the link to join.` : 'Sign in to Lyrsoft with this email address to join.';
+  const text = `${host} invited you to a ${appName || 'Lyrsoft'} meeting.
 
 ${title}
 ${when} · ${durationMin} minutes
 
 Join: ${joinUrl}
 
-Sign in to Lyrsoft with this email address to join. You can also find the meeting under Meetings in Lyrsoft Work.
+${where} You can also find the meeting under Meetings in Lyrsoft Work.
 
 — Lyrsoft`;
   const html = layout(siteUrl, {
@@ -282,9 +283,10 @@ Sign in to Lyrsoft with this email address to join. You can also find the meetin
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 8px;font-size:15px">
 <tr><td style="padding:2px 12px 2px 0;color:#5d6178">When</td><td style="padding:2px 0"><b>${escapeHtml(when)}</b></td></tr>
 <tr><td style="padding:2px 12px 2px 0;color:#5d6178">Length</td><td style="padding:2px 0">${durationMin} minutes</td></tr>
+${appName ? `<tr><td style="padding:2px 12px 2px 0;color:#5d6178">On</td><td style="padding:2px 0">${escapeHtml(appName)}</td></tr>` : ''}
 </table>
-${button(joinUrl, 'Join meeting')}
-<p style="margin:0;color:#5d6178;font-size:13px">Sign in to Lyrsoft with this email address to join. The meeting is also listed under Meetings in Lyrsoft Work.</p>`,
+${button(joinUrl, appName ? `Join on ${appName}` : 'Join meeting')}
+<p style="margin:0;color:#5d6178;font-size:13px">${escapeHtml(where)} The meeting is also listed under Meetings in Lyrsoft Work.</p>`,
     footerHtml: `Invitation from ${escapeHtml(hostEmail)} through Lyrsoft.`,
   });
   return { subject: `Invitation: ${title} (${when})`, text, html };

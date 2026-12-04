@@ -62,6 +62,7 @@ import { ChimeSDKMeetingsClient } from '@aws-sdk/client-chime-sdk-meetings';
 import { AdminGetUserCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { S3Client } from '@aws-sdk/client-s3';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { registerMeetingAppRoutes } from './meeting-apps.mjs';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns';
@@ -898,7 +899,9 @@ async function getFcmAccount() {
   return value;
 }
 const push = createPush({ db: { put, del, queryAll }, getSecret: () => getAppSecret(), now, getFcmAccount });
+const meetingApps = registerMeetingAppRoutes(route, { db: { get, put, del }, HttpError, getAppSecret: () => getAppSecret(), siteUrl: SITE_URL, now });
 const collab = registerCollabRoutes(route, {
+  meetingApps,
   db: { get, put, del, queryAll, scanAll },
   HttpError,
   openWorkspace,

@@ -28,7 +28,8 @@
 // Join link (/app/#/meet/<id>); joining creates the Chime meeting on first use (Chime ends it a few
 // minutes after everyone leaves, and the next join starts a fresh one).
 //   GET    /meetings                           my upcoming and recent meetings
-//   POST   /meetings                           { title, startsAt?, durationMin, invitees?, timeZone, conv?, notify? }
+//   POST   /meetings                           { title, startsAt?, durationMin, invitees?, timeZone, conv?, notify?, app?, link? }
+//                                               app: lyrsoft (default) | google | zoom | teams | jitsi | link (meeting-apps.mjs)
 //                                               (from a conversation, invitees default to everyone in it)
 //   GET    /meetings/{id}                      details
 //   POST   /meetings/{id}/invite               { invitees } invite more people (host or staff)
@@ -177,7 +178,7 @@ const CALL_ID_RE = /^[0-9a-f-]{36}$/;
 const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || '';
 
-export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isStaff, memberships, listProfiles, sendEmail, siteUrl, chime, now, newId, s3, bucket, addWorkspaceMember, countUse, push, getSecret, reportTo, supportEmail }) {
+export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isStaff, memberships, listProfiles, sendEmail, siteUrl, chime, now, newId, s3, bucket, addWorkspaceMember, countUse, push, getSecret, reportTo, supportEmail, meetingApps }) {
   const { get, put, queryAll } = db;
   const bad = (message) => new HttpError(400, message);
   const tryClean = (fn) => {
@@ -1013,6 +1014,10 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     canManage: canManageMeeting(m, me.email, isStaff(me.globalRole)),
     canDelete: canDeleteMeeting(m, me.email, me.globalRole),
     joinUrl: `${siteUrl}/app/#/meet/${m.meetingId}`,
+    // Meetings on another app (Google Meet, Zoom, Teams, Jitsi or a pasted link) join there.
+    app: m.external?.app || 'lyrsoft',
+    externalUrl: m.external?.url || null,
+    externalLabel: m.external?.label || null,
     // Hosts get a link anyone can use (after signing in), to send by WhatsApp, SMS or anywhere.
     guestUrl: canManageMeeting(m, me.email, isStaff(me.globalRole)) && m.guestKey ? `${siteUrl}/app/#/meet/${m.meetingId}?k=${m.guestKey}` : null,
     createdAt: m.createdAt,
@@ -1058,7 +1063,8 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
           hostEmail: meeting.hostEmail,
           when: formatMeetingTime(meeting.startsAt, meeting.timeZone),
           durationMin: meeting.durationMin,
-          joinUrl: `${siteUrl}/app/#/meet/${meeting.meetingId}`,
+          joinUrl: meeting.external?.url || `${siteUrl}/app/#/meet/${meeting.meetingId}`,
+          appName: meeting.external?.label || '',
           cancelled,
         }, siteUrl));
         sent += 1;
@@ -1146,6 +1152,11 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       createdAt: now(),
     };
     meeting.meetingId = meeting.PK.slice('MEETING#'.length);
+    // On another app: made there first (with the host's connected account), so a failure saves nothing.
+    if (meetingApps && body.app && body.app !== 'lyrsoft') {
+      const external = await meetingApps.create(me, body, meeting);
+      if (external) meeting.external = external;
+    }
     await put(meeting);
     if (!conversation) Object.assign(meeting, await ensureMeetingChat(meeting));
     for (const email of [me.email, ...clean.invitees]) await put(inviteRow(meeting, email));
@@ -1197,6 +1208,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
 
   // Removes a meeting for good: its record, everyone's invite rows and its own group chat.
   async function deleteMeeting(meeting) {
+    if (meetingApps && !meeting.cancelledAt) await meetingApps.remove(meeting);
     if (meeting.chimeMeetingId) await chime.send(new DeleteMeetingCommand({ MeetingId: meeting.chimeMeetingId })).catch(() => {});
     const own = meeting.conv && (await get(`CHAT#${meeting.conv}`, 'META'));
     if (own?.meetingId === meeting.meetingId) await deleteConversation(meeting.conv);
@@ -1212,6 +1224,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
       return { deleted: true };
     }
     if (!canManageMeeting(meeting, me.email, isStaff(me.globalRole))) throw new HttpError(403, 'Only the host can cancel this meeting.');
+    if (meetingApps) await meetingApps.remove(meeting);
     if (meeting.chimeMeetingId) await chime.send(new DeleteMeetingCommand({ MeetingId: meeting.chimeMeetingId })).catch(() => {});
     await put({ ...meeting, cancelledAt: now(), chimeMeetingId: null, chimeMeeting: null });
     const emailed = new Date(meeting.startsAt).getTime() + meeting.durationMin * 60_000 > Date.now() ? await emailInvites(meeting, meeting.invitees, true) : 0;
@@ -1240,6 +1253,8 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   route('POST', '/meetings/{id}/join', async (me, { id }, body) => {
     let meeting = await openMeeting(me, id, body?.k);
     if (meeting.cancelledAt) throw bad('This meeting was cancelled.');
+    // On another app: nothing to start here; the app opens the meeting's link.
+    if (meeting.external?.url) return { meeting: meetingOut(meeting, me), conv: meeting.conv, external: meeting.external.url };
     // Meetings made before meeting chats get one now; staff joining uninvited get added to it.
     meeting = await ensureMeetingChat(meeting);
     await addToMeetingChat(meeting, [me.email]);

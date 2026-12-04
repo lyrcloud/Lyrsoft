@@ -223,6 +223,9 @@ async function load() {
       state.me = await api('GET', '/me');
       // Came from a Lyr affiliate's ?ref= link: count the new account for them (Lyrcloud's account API).
       claimReferral(authFetch, 'lyrsoft').then((done) => done?.referred && toast(`Welcome! You joined through ${done.by}’s link.`));
+      // Back from connecting Google Meet, Zoom or Teams (meet.js).
+      await meetings.finishConnect();
+      route = parseRoute();
     }
     if (route.ws && state.ws?.workspace.id !== route.ws) {
       state.ws = null;
@@ -1173,7 +1176,7 @@ const formActions = {
 };
 
 Object.assign(clickActions, mail.clickActions, account.clickActions, chat.clickActions, meetings.clickActions, contacts.clickActions, drive.clickActions, marketing.clickActions, hr.clickActions, growth.clickActions, finance.clickActions, ops.clickActions, seo.clickActions, ads.clickActions, billing.clickActions, start.clickActions, affiliate.clickActions, ui.clickActions);
-Object.assign(changeActions, account.changeActions, mail.changeActions, contacts.changeActions, drive.changeActions, marketing.changeActions, hr.changeActions, finance.changeActions);
+Object.assign(changeActions, meetings.changeActions, account.changeActions, mail.changeActions, contacts.changeActions, drive.changeActions, marketing.changeActions, hr.changeActions, finance.changeActions);
 const inputActions = { ...account.inputActions, ...mail.inputActions, ...chat.inputActions, ...contacts.inputActions, ...drive.inputActions, ...marketing.inputActions, ...hr.inputActions, ...finance.inputActions };
 Object.assign(formActions, mail.formActions, account.formActions, chat.formActions, meetings.formActions, marketing.formActions, hr.formActions, growth.formActions, finance.formActions, ops.formActions, seo.formActions, start.formActions, affiliate.formActions);
 

@@ -35,8 +35,38 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
     }
   };
 
+  // Meeting apps (api/work/meeting-apps.mjs): where a meeting happens, and the accounts connected to them.
+  async function loadApps() {
+    meet.apps = (await api('GET', '/meeting-apps').catch(() => ({ apps: [] }))).apps;
+    if (getMe()?.globalRole === 'superadmin') meet.appSetup = await api('GET', '/admin/meeting-apps').catch(() => null);
+  }
+  const appOf = (id) => meet.apps?.find((a) => a.id === id);
+
+  // Back from Google, Zoom or Microsoft (redirect URI <site>/app/?code=…&state=<app>.…): finish connecting.
+  async function finishConnect() {
+    const params = new URLSearchParams(location.search);
+    const state = params.get('state') || '';
+    const app = state.split('.')[0];
+    if (!['google', 'zoom', 'teams'].includes(app) || !(params.get('code') || params.get('error'))) return;
+    history.replaceState(null, '', `${location.pathname}#/meetings`);
+    if (params.get('error')) {
+      toast(`Not connected: ${params.get('error_description') || params.get('error')}`);
+      return;
+    }
+    try {
+      const done = await api('POST', `/meeting-apps/${app}/callback`, { code: params.get('code'), state });
+      toast(`Connected${done.account ? ` ${done.account}` : ''}. New meetings can use it now.`);
+    } catch (error) {
+      toast(error.message);
+    }
+    meet.apps = null;
+  }
+
   async function load(route) {
-    if (route.view === 'meetings') meet.list = await api('GET', '/meetings');
+    if (route.view === 'meetings') {
+      meet.list = await api('GET', '/meetings');
+      if (!meet.apps) await loadApps();
+    }
     if (route.view === 'meet' && meet.lobby?.id !== route.meetingId) {
       // ?k= is a guest link's key: opening it adds the signed-in person to the meeting.
       meet.key = route.params.get('k') || null;
@@ -57,13 +87,13 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
       <article class="panel meeting-row${m.cancelled ? ' cancelled' : ''}">
         <div class="meeting-date"><b>${new Date(m.startsAt).toLocaleDateString(undefined, { day: 'numeric' })}</b><span>${new Date(m.startsAt).toLocaleDateString(undefined, { month: 'short' })}</span></div>
         <div class="meeting-main">
-          <h3>${esc(m.title)} ${m.cancelled ? '<span class="badge warn">Cancelled</span>' : live ? '<span class="badge ok">● Live now</span>' : ''}</h3>
+          <h3>${esc(m.title)} ${m.cancelled ? '<span class="badge warn">Cancelled</span>' : live ? '<span class="badge ok">● Live now</span>' : ''}${m.externalUrl ? ` <span class="badge">${esc(m.externalLabel || 'Another app')}</span>` : ''}</h3>
           <p class="muted">${esc(whenText(m))} · Host ${esc(nameOf(m.hostEmail, m.names))}</p>
           <div class="meeting-people">${people.slice(0, 8).map((e) => `<span class="avatar small" title="${esc(nameOf(e, m.names))}">${initial(nameOf(e, m.names))}</span>`).join('')}${people.length > 8 ? `<span class="muted small">+${people.length - 8}</span>` : ''}<span class="muted small">${people.length} ${people.length === 1 ? 'person' : 'people'}</span></div>
         </div>
         <div class="meeting-actions">
-          ${m.cancelled ? '' : `<a class="btn small primary" href="#/meet/${encodeURIComponent(m.id)}">Join</a>`}
-          ${m.cancelled ? '' : `<button class="btn small" data-click="meet-copy" data-url="${esc(m.guestUrl || m.joinUrl)}">🔗 Copy link</button>`}
+          ${m.cancelled ? '' : m.externalUrl ? `<a class="btn small primary" href="${esc(m.externalUrl)}" target="_blank" rel="noopener">Join on ${esc(m.externalLabel || 'the app')} ↗</a>` : `<a class="btn small primary" href="#/meet/${encodeURIComponent(m.id)}">Join</a>`}
+          ${m.cancelled ? '' : `<button class="btn small" data-click="meet-copy" data-url="${esc(m.externalUrl || m.guestUrl || m.joinUrl)}">🔗 Copy link</button>`}
           ${m.conv ? `<a class="btn small" href="#/chat/${encodeURIComponent(m.conv)}">💬 Chat</a>` : ''}
           ${m.canManage && !m.cancelled ? `<button class="btn small" data-click="meet-invite" data-id="${esc(m.id)}">+ Invite</button><button class="btn small ghost" data-click="meet-cancel" data-id="${esc(m.id)}">Cancel</button>` : ''}
           ${m.canDelete ? `<button class="btn small danger" data-click="meet-delete" data-id="${esc(m.id)}" title="Remove the meeting and its group chat for everyone">🗑 Delete</button>` : ''}
@@ -83,6 +113,8 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
           <label class="wide">Title<input name="title" required maxlength="120" placeholder="e.g. Weekly project review" /></label>
           <label>Date and time<input name="startsAt" type="datetime-local" required value="${local}" /></label>
           <label>Length<select name="durationMin">${[15, 30, 45, 60, 90, 120].map((n) => `<option value="${n}"${n === 30 ? ' selected' : ''}>${n} minutes</option>`).join('')}</select></label>
+          <label class="wide">Where<select name="app" data-change="meet-app">${(meet.apps || [{ id: 'lyrsoft', name: 'Lyrsoft video call', ready: true }]).filter((a) => a.ready).map((a) => `<option value="${a.id}"${a.id === meet.app ? ' selected' : ''}>${esc(a.name)}${a.oauth && !a.connected ? ' (connect your account below first)' : a.oauth ? ` (${esc(a.account)})` : ''}</option>`).join('')}</select></label>
+          <label class="wide" data-for-app="link"${meet.app === 'link' ? '' : ' hidden'}>Meeting link<input name="link" type="url" maxlength="500" placeholder="https://… (Webex, Whereby, an existing Zoom, Meet or Teams link)" /></label>
           <div class="wide invitee-label">
             <span>Invite people</span>
             ${inviteeField({ placeholder: contacts.length ? 'Type a name or email…' : 'Type an email address…' })}
@@ -112,8 +144,39 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
           ${upcoming.map(meetingRow).join('') || '<section class="panel empty"><p>No upcoming meetings. Schedule one, or start a call now.</p></section>'}
           ${past.length ? `<h2 class="section-title">Earlier</h2>${past.slice(0, 20).map(meetingRow).join('')}` : ''}
         </div>
-        <div>${scheduleForm()}</div>
+        <div>${scheduleForm()}${appsPanel()}${setupPanel()}</div>
       </div>`;
+  }
+
+  // Accounts this person connected, for meetings on Google Meet, Zoom or Teams.
+  function appsPanel() {
+    const oauth = (meet.apps || []).filter((a) => a.oauth && a.ready);
+    return `
+      <section class="panel meeting-apps">
+        <div class="panel-head"><h2>Meeting apps</h2></div>
+        <p class="muted small">Hold a meeting on another app: Lyrsoft makes the meeting there and emails everyone its link. Jitsi Meet and pasted links work without an account.</p>
+        ${oauth.length ? `<ul class="meeting-app-list">${oauth.map((a) => `<li><span aria-hidden="true">${a.icon}</span><span class="grow"><b>${esc(a.name)}</b>${a.connected ? `<small class="muted">${esc(a.account || 'Connected')}</small>` : '<small class="muted">Not connected</small>'}</span>${a.connected ? `<button class="btn small ghost" data-click="meet-app-disconnect" data-app="${a.id}">Disconnect</button>` : `<button class="btn small primary" data-click="meet-app-connect" data-app="${a.id}">Connect</button>`}</li>`).join('')}</ul>`
+          : '<p class="muted small">Google Meet, Zoom and Microsoft Teams accounts can be connected once Lyrsoft switches them on.</p>'}
+      </section>`;
+  }
+
+  // The super admin registers Lyrsoft with Google, Zoom and Microsoft here.
+  function setupPanel() {
+    const s = meet.appSetup;
+    if (!s) return '';
+    return `
+      <section class="panel meeting-apps">
+        <div class="panel-head"><h2>Set up meeting apps</h2><span class="badge">Super admin</span></div>
+        <p class="muted small">Register Lyrsoft as an OAuth app with each service, then paste its client ID and secret. Redirect URI for all three: <code>${esc(s.redirectUri)}</code> <button class="btn small ghost" data-click="meet-copy" data-url="${esc(s.redirectUri)}">Copy</button></p>
+        ${s.apps.map((a) => `
+          <form class="stack meeting-app-setup" data-form="meet-app-setup" data-app="${a.id}">
+            <h3>${esc(a.name)} ${a.clientId && a.hasSecret ? '<span class="badge ok">● On</span>' : '<span class="badge">Off</span>'}</h3>
+            <p class="muted small">${esc(a.setup)} <a href="${esc(a.console)}" target="_blank" rel="noopener">Open console ↗</a></p>
+            <label>Client ID<input name="clientId" value="${esc(a.clientId)}" maxlength="300" autocomplete="off" /></label>
+            <label>Client secret<input name="clientSecret" type="password" maxlength="500" autocomplete="new-password" placeholder="${a.hasSecret ? 'Saved: leave blank to keep it' : ''}" /></label>
+            <div class="row"><button class="btn small primary">Save</button><span class="muted small">A blank client ID switches ${esc(a.name)} off.</span></div>
+          </form>`).join('')}
+      </section>`;
   }
 
   function lobbyView() {
@@ -127,7 +190,9 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         ${
           m.cancelled
             ? '<p class="auth-error">This meeting was cancelled.</p>'
-            : inCall
+            : m.externalUrl
+              ? `<p>This meeting is on <b>${esc(m.externalLabel || 'another app')}</b>.</p><div class="row lobby-buttons"><a class="btn primary big" href="${esc(m.externalUrl)}" target="_blank" rel="noopener">Join on ${esc(m.externalLabel || 'the app')} ↗</a></div>`
+              : inCall
               ? '<p>You’re in this call. <button class="btn small" data-click="meet-show-call">Return to call</button></p>'
               : `<div class="row lobby-buttons">
                   <button class="btn primary big" data-click="meet-join" data-video="1">Join with camera</button>
@@ -136,8 +201,8 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
                 <p class="muted small">Your browser will ask to use your microphone${' '}and camera.</p>`
         }
         <div class="row lobby-links">
-          <button class="btn small ghost" data-click="meet-copy" data-url="${esc(m.guestUrl || m.joinUrl)}">🔗 Copy ${m.guestUrl ? 'guest' : 'invite'} link</button>
-          ${m.guestUrl && !m.cancelled ? `<a class="btn small ghost" href="https://wa.me/?text=${encodeURIComponent(`Join my Lyrsoft video meeting “${m.title}”: ${m.guestUrl}`)}" target="_blank" rel="noopener">🟢 Send on WhatsApp</a>` : ''}
+          <button class="btn small ghost" data-click="meet-copy" data-url="${esc(m.externalUrl || m.guestUrl || m.joinUrl)}">🔗 Copy ${m.externalUrl ? 'meeting' : m.guestUrl ? 'guest' : 'invite'} link</button>
+          ${(m.externalUrl || m.guestUrl) && !m.cancelled ? `<a class="btn small ghost" href="https://wa.me/?text=${encodeURIComponent(`Join my meeting “${m.title}”: ${m.externalUrl || m.guestUrl}`)}" target="_blank" rel="noopener">🟢 Send on WhatsApp</a>` : ''}
           ${m.conv ? `<a class="btn small ghost" href="#/chat/${encodeURIComponent(m.conv)}">💬 Meeting chat</a>` : ''}
           ${m.canManage && !m.cancelled ? `<button class="btn small ghost" data-click="meet-invite" data-id="${esc(m.id)}">+ Invite people</button>` : ''}
           <a class="btn small ghost" href="#/meetings">All meetings</a>
@@ -1216,6 +1281,33 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
       }
     },
     'meet-record': () => toggleRecording(),
+    'meet-app-connect': async (target) => {
+      target.disabled = true;
+      try {
+        location.href = (await api('POST', `/meeting-apps/${target.dataset.app}/connect`)).url;
+      } catch (error) {
+        target.disabled = false;
+        toast(error.message);
+      }
+    },
+    'meet-app-disconnect': async (target) => {
+      if (!confirm('Disconnect this account? Meetings already made on it stay there.')) return;
+      try {
+        await api('DELETE', `/meeting-apps/${target.dataset.app}`);
+        await loadApps();
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    },
+  };
+
+  const changeActions = {
+    'meet-app': (target) => {
+      meet.app = target.value;
+      const linkField = document.querySelector('[data-for-app="link"]');
+      if (linkField) linkField.hidden = target.value !== 'link';
+    },
   };
 
   const formActions = {
@@ -1230,6 +1322,8 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
           invitees: data.get('invitees'),
           timeZone,
           notify: data.get('notify') === 'on',
+          app: data.get('app') || 'lyrsoft',
+          link: data.get('link') || undefined,
         });
         meet.list = await api('GET', '/meetings');
         toast(`“${meeting.title}” scheduled${emailed ? `. ${emailed} invitation${emailed === 1 ? '' : 's'} emailed.` : '.'}`);
@@ -1238,6 +1332,19 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
       }
       meet.scheduling = false;
       render();
+    },
+    'meet-app-setup': async (form, data) => {
+      const button = form.querySelector('button');
+      button.disabled = true;
+      try {
+        const { ready } = await api('PATCH', `/admin/meeting-apps/${form.dataset.app}`, { clientId: data.get('clientId'), clientSecret: data.get('clientSecret') });
+        toast(ready ? 'Saved: people can connect their accounts now' : 'Saved (off until both the client ID and secret are set)');
+        await loadApps();
+        render();
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message);
+      }
     },
   };
 
@@ -1256,7 +1363,9 @@ export function createMeetings({ api, esc, toast, render, go, initial, formatDat
         ? `<button class="call-return" data-click="meet-show-call">📹 In call: ${esc(call.calleeName || call.title)} · Tap to return</button>`
         : '',
     clickActions,
+    changeActions,
     formActions,
+    finishConnect: () => finishConnect(),
     joinCall: (meetingId, withVideo, options) => joinCall(meetingId, withVideo, options),
     setRinging: (ringing) => setRinging(ringing),
     leaveCall: () => leaveCall(),

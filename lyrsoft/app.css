@@ -9259,3 +9259,36 @@ body.cam-open {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* Meeting apps (meet.js) */
+.meeting-apps {
+  margin-top: 16px;
+}
+.meeting-app-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.meeting-app-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.meeting-app-list .grow {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.meeting-app-setup {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.meeting-app-setup h3 {
+  margin: 0;
+}
+.meeting-apps code {
+  overflow-wrap: anywhere;
+}

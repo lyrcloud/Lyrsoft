@@ -9,7 +9,6 @@
 set -euo pipefail
 
 DOMAIN="${DOMAIN:-lyrsoft.com}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
 API_STACK="${API_STACK:-lyrsoft-work-api}"
 SITE_STACK="${SITE_STACK:-lyrsoft-site}"
 COGNITO_STACK="${COGNITO_STACK:-lyrcloud-cognito}"
@@ -17,6 +16,18 @@ export AWS_REGION="${AWS_REGION:-us-east-1}" # CloudFront certificates must live
 
 output() { aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text; }
 param() { aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].Parameters[?ParameterKey=='$2'].ParameterValue" --output text; }
+
+# Everything account-specific comes from the Lyrcloud stacks this site shares, so the same script works in any
+# AWS account those stacks are deployed to (Lyrcloud repo, docs/new-account.md).
+found() { local v; v="$("$@" 2>/dev/null)" || true; [[ -n "$v" && "$v" != None ]] && echo "$v"; }
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(found output lyrcloud-bootstrap ArtifactsBucketName || echo lyrcloud-deploy-artifacts)}"
+LYR_POOL_ID="$(found param lyrcloud-account-api UserPoolId || true)"
+LYR_CLIENT_ID="$(found param lyrcloud-account-api UserPoolClientId || true)"
+LYR_COGNITO_DOMAIN="$(found output "$COGNITO_STACK" HostedUiDomain || true)"
+LYR_ACCOUNT_API_BASE="$(found output lyrcloud-account-api AccountApiBaseUrl || true)"
+[[ -n "$LYR_POOL_ID" && -n "$LYR_CLIENT_ID" && -n "$LYR_COGNITO_DOMAIN" ]] || {
+  echo "The Lyrcloud sign-in stacks (lyrcloud-cognito, lyrcloud-account-api) aren't in this account: deploy them first." >&2; exit 1; }
+export LYR_CLIENT_ID LYR_COGNITO_DOMAIN LYR_ACCOUNT_API_BASE
 
 [[ -d node_modules ]] || npm ci
 npm test
@@ -42,7 +53,9 @@ aws s3 cp "$build/code.zip" "s3://$ARTIFACTS_BUCKET/$key" >/dev/null
 # Anything not given keeps the stack's current value.
 aws cloudformation deploy --stack-name "$API_STACK" --template-file infra/aws/lyrsoft-work-api.yml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
-  --parameter-overrides "LambdaCodeS3Key=$key" "AllowedOrigins=${ALLOWED_ORIGINS:-https://lyrsoft.com,http://localhost:5174,https://www.lyrcloud.com,https://lyrcloud.com,http://localhost:5173}" ${MAIL_DOMAINS:+"MailDomains=$MAIL_DOMAINS"} \
+  --parameter-overrides "LambdaCodeS3Key=$key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" \
+    "UserPoolId=$LYR_POOL_ID" "UserPoolClientId=$LYR_CLIENT_ID" "CognitoDomain=$LYR_COGNITO_DOMAIN" \
+    "AllowedOrigins=${ALLOWED_ORIGINS:-https://lyrsoft.com,http://localhost:5174,https://www.lyrcloud.com,https://lyrcloud.com,http://localhost:5173}" ${MAIL_DOMAINS:+"MailDomains=$MAIL_DOMAINS"} \
   ${CONTACT_MAILBOX:+"ContactMailbox=$CONTACT_MAILBOX"} ${MAIL_REPLY_TO:+"MailReplyTo=$MAIL_REPLY_TO"}
 API_BASE="$(output "$API_STACK" WorkApiBaseUrl)"
 echo "Work API: $API_BASE"

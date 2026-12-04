@@ -21,7 +21,19 @@ files.set('pow.js', await readFile('src/pow.js')); // cognito.js imports it
 // LYRSOFT_GOOGLE_CLIENT_ID: a Google OAuth web client (People API, lyrsoft.com as a JavaScript origin)
 // that lets Contacts import straight from Google; without it the app explains Google's own export.
 const googleClientId = process.env.LYRSOFT_GOOGLE_CLIENT_ID || '';
-files.set('config.js', Buffer.from(`export const WORK_API_BASE = ${JSON.stringify(apiBase)};\nexport const GOOGLE_CLIENT_ID = ${JSON.stringify(googleClientId)};\n`));
+// The shared Lyrcloud sign-in (stacks lyrcloud-cognito and lyrcloud-account-api in the Lyrcloud repo).
+// scripts/deploy-lyrsoft.sh reads them from whichever AWS account it deploys to; these defaults are the original one's.
+const lyr = {
+  COGNITO_DOMAIN: process.env.LYR_COGNITO_DOMAIN || 'lyrcloud-auth.auth.us-east-1.amazoncognito.com',
+  CLIENT_ID: process.env.LYR_CLIENT_ID || '5h78n6dkjbhq92423lscfllj6t',
+  ACCOUNT_API_BASE: (process.env.LYR_ACCOUNT_API_BASE || 'https://wcqz7ix4t7.execute-api.us-east-1.amazonaws.com').replace(/\/$/, ''),
+};
+files.set('config.js', Buffer.from([
+  `export const WORK_API_BASE = ${JSON.stringify(apiBase)};`,
+  `export const GOOGLE_CLIENT_ID = ${JSON.stringify(googleClientId)};`,
+  ...Object.entries(lyr).map(([name, value]) => `export const ${name} = ${JSON.stringify(value)};`),
+  '',
+].join('\n')));
 
 const hash = createHash('sha256');
 for (const [name, body] of [...files].sort(([a], [b]) => a.localeCompare(b))) hash.update(name).update(body);

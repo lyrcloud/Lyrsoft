@@ -157,3 +157,12 @@ npm run deploy
 ```
 
 `scripts/deploy-lyrsoft.sh` runs the tests, ships the work API and inbound mail Lambdas (stack `lyrsoft-work-api`), checks SES identities and prints any missing DNS records, then builds the site and uploads it to the `lyrsoft-site` stack (S3 + CloudFront). It needs AWS credentials for account 479664683751, us-east-1. DNS for lyrsoft.com is on Cloudflare.
+
+## In a new AWS account
+
+Nothing in this repo names the AWS account. `scripts/deploy-lyrsoft.sh` reads the shared sign-in values
+(user pool, app client, Hosted UI domain, account API) and the artifacts bucket from the Lyrcloud stacks in
+whichever account it deploys to, and passes them to the work API and the site's `config.js`. So deploy
+Lyrcloud first (Lyrcloud repo, `docs/new-account.md`): at least `lyrcloud-bootstrap`, `lyrcloud-cognito` and
+`lyrcloud-account-api`. Then run `npm run deploy` here. The certificate step prints the DNS records to add in
+Cloudflare, and the mail step prints the SES records. Data moves with the Lyrcloud repo's `scripts/migrate/`.

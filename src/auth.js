@@ -11,9 +11,10 @@
 
 import { refresh, revoke, signIn } from './cognito.js';
 
-export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
-export const CLIENT_ID = '5h78n6dkjbhq92423lscfllj6t';
-export const ACCOUNT_API_BASE = 'https://wcqz7ix4t7.execute-api.us-east-1.amazonaws.com';
+// The AWS account's values come from config.js, which scripts/build-lyrsoft.mjs writes (Lyrcloud keeps
+// them in its src/config.js instead).
+import { ACCOUNT_API_BASE, CLIENT_ID, COGNITO_DOMAIN } from './config.js';
+export { ACCOUNT_API_BASE, CLIENT_ID, COGNITO_DOMAIN };
 
 const REDIRECT_URI = `${location.origin}/callback.html`;
 const LOGOUT_URI = `${location.origin}/index.html`;

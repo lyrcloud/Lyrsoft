@@ -15,6 +15,10 @@ Parameters:
   UserPoolClientId:
     Type: String
     Default: 5h78n6dkjbhq92423lscfllj6t
+  CognitoDomain:
+    Type: String
+    Default: lyrcloud-auth.auth.us-east-1.amazoncognito.com
+    Description: The pool's Hosted UI domain (lyrcloud-cognito output HostedUiDomain); scripts/deploy-lyrsoft.sh passes it.
   AccountsTableName:
     Type: String
     Default: lyrcloud-users
@@ -255,6 +259,7 @@ Resources:
           MAIL_FROM: !Ref MailFrom
           MAIL_REPLY_TO: !Ref MailReplyTo
           USER_POOL_ID: !Ref UserPoolId
+          COGNITO_DOMAIN: !Ref CognitoDomain
           MARKETING_FROM: !Ref MarketingFrom
           MARKETING_CONFIG_SET: !Ref MarketingConfigSet
           PUBLIC_BASE_URL: !Ref PublicBaseUrl

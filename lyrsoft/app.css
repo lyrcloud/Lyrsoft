@@ -9219,3 +9219,43 @@ body.cam-open {
   height: 100%;
   object-fit: cover;
 }
+
+/* Affiliates & partners (affiliate.js) */
+.aff-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--brand-tint);
+  color: var(--brand-strong);
+  font-size: 0.72rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.aff-badge.ok {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+.aff-badge.bad {
+  background: color-mix(in srgb, var(--danger, #c0392b) 14%, transparent);
+  color: var(--danger, #c0392b);
+}
+.aff-links,
+.aff-recent {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.aff-links li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.aff-links code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

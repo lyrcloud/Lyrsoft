@@ -14,6 +14,7 @@ import { createSeo } from './seo.js';
 import { createBilling } from './billing.js';
 import { createStart } from './start.js';
 import { createAds } from './ads.js';
+import { createAffiliate } from './affiliate.js';
 import { createUI, searchButton, themeButton } from './ui.js';
 import { createMeetings } from './meet.js';
 import { authFetch, getTokens, logout, redirectToLogin } from './auth.js';
@@ -118,6 +119,7 @@ function parseRoute() {
   if (parts[0] === 'showcase' && parts[1] === 'submit') return { view: 'showcaseSubmit', params };
   if (parts[0] === 'contacts') return { view: 'contacts', id: parts[1] || null, params };
   if (['drive', 'notes', 'connections'].includes(parts[0])) return { view: parts[0], params };
+  if (parts[0] === 'affiliate') return { view: 'affiliate', params };
   if (parts[0] === 'meet' && parts[1]) return { view: 'meet', meetingId: parts[1], params };
   if (parts[0] === 'admin') return { view: 'admin', tab: ['updates', 'chats', 'showcase'].includes(parts[1]) ? parts[1] : 'users', params };
   if (parts[0] === 'mail') {
@@ -170,6 +172,7 @@ const billing = createBilling({ api, esc, toast, render: () => render(), formatD
 const start = createStart({ api, esc, toast, render: () => render(), getMe: () => state.me, reloadMe: async () => { state.me = await api('GET', '/me'); } });
 const ads = createAds({ api, esc, toast, render: () => render(), formatDateTime });
 const growth = createGrowth({ api, esc, toast, render: () => render(), go, formatDateTime });
+const affiliate = createAffiliate({ esc, toast, render: () => render() });
 const hr = createHR({ api, esc, toast, render: () => render(), go, formatDateTime, getMe: () => state.me });
 // Everywhere the command palette (Ctrl/⌘ K) can jump to.
 function paletteTargets() {
@@ -184,7 +187,7 @@ function paletteTargets() {
     { group: 'Pages', label: 'Lyr Notes', icon: '📝', href: '#/notes' },
     { group: 'Pages', label: 'Slack, Teams & more (Connections)', icon: '🔗', href: '#/connections' },
     { group: 'Pages', label: 'My profile', icon: '👤', href: '#/profile' },
-    { group: 'Pages', label: 'Affiliates & partners (earn from referrals)', icon: '🤝', href: 'https://www.lyrcloud.com/dash/#/affiliate' },
+    { group: 'Pages', label: 'Affiliates & partners (earn from referrals)', icon: '🤝', href: '#/affiliate' },
   ];
   if (me.globalRole !== 'user') out.push({ group: 'Pages', label: 'Admin console', icon: '🛡', href: '#/admin' });
   const current = state.ws?.workspace.id;
@@ -258,6 +261,7 @@ async function load() {
     await growth.load(route);
     await finance.load(route);
     await ops.load(route);
+    await affiliate.load(route);
     await seo.load(route);
     await ads.load(route);
     await billing.load(route);
@@ -350,11 +354,12 @@ function sidebarHtml() {
         <p class="nav-label">Lyr platforms</p>
         <a href="https://www.lyrcloud.com/dash/" target="_blank" rel="noopener"><span class="nav-icon" aria-hidden="true">☁</span>Lyrcloud: domains, DNS, CDN</a>
         <a href="https://lyrpay.com/" target="_blank" rel="noopener"><span class="nav-icon" aria-hidden="true">💳</span>Lyrpay wallet</a>
+        ${state.me ? affiliate.sidebarLink(route) : ''}
       </nav>
     </aside>`;
 }
 
-const CRUMBS = { start: 'Getting started', startProject: 'Start a project', showcaseSubmit: 'Show your work', billing: 'Plan & billing', billingPick: 'Plan & billing', ops: 'Performance & maintenance', ads: 'Ad revenue', seo: 'SEO', lyrchat: 'Lyr Chat', profile: 'My profile', admin: 'Admin console', chat: 'Messages', meetings: 'Meetings', meet: 'Meeting', contacts: 'Contacts', drive: 'Lyr Drive', notes: 'Lyr Notes', connections: 'Connections', marketing: 'Marketing', hr: 'HR', growth: 'Ads & budget', finance: 'Costs & analytics' };
+const CRUMBS = { start: 'Getting started', startProject: 'Start a project', showcaseSubmit: 'Show your work', billing: 'Plan & billing', billingPick: 'Plan & billing', ops: 'Performance & maintenance', ads: 'Ad revenue', seo: 'SEO', lyrchat: 'Lyr Chat', affiliate: 'Affiliates & partners', profile: 'My profile', admin: 'Admin console', chat: 'Messages', meetings: 'Meetings', meet: 'Meeting', contacts: 'Contacts', drive: 'Lyr Drive', notes: 'Lyr Notes', connections: 'Connections', marketing: 'Marketing', hr: 'HR', growth: 'Ads & budget', finance: 'Costs & analytics' };
 const crumb = () => (route.view.startsWith('mail') ? 'Mail' : CRUMBS[route.view] || state.ws?.workspace.name || 'Lyrsoft Work');
 
 function topbar() {
@@ -385,7 +390,7 @@ function render() {
   let content;
   if (state.error) {
     content = `<section class="panel empty"><h2>Something went wrong</h2><p>${esc(state.error)}</p><a class="btn primary" href="#/">Go to my workspaces</a></section>`;
-  } else if (!state.me || (route.ws && !state.ws) || (route.view === 'board' && !state.board) || (route.view.startsWith('mail') && !mail.ready(route)) || !account.ready(route) || !chat.ready(route) || !meetings.ready(route) || !contacts.ready(route) || !drive.ready(route) || !marketing.ready(route) || !hr.ready(route) || !growth.ready(route) || !finance.ready(route) || !ops.ready(route) || !seo.ready(route) || !ads.ready(route) || !billing.ready(route) || !start.ready(route)) {
+  } else if (!state.me || (route.ws && !state.ws) || (route.view === 'board' && !state.board) || (route.view.startsWith('mail') && !mail.ready(route)) || !account.ready(route) || !chat.ready(route) || !meetings.ready(route) || !contacts.ready(route) || !drive.ready(route) || !marketing.ready(route) || !hr.ready(route) || !growth.ready(route) || !finance.ready(route) || !ops.ready(route) || !seo.ready(route) || !ads.ready(route) || !billing.ready(route) || !start.ready(route) || !affiliate.ready(route)) {
     content = '<p class="loading">Loading…</p>';
   } else {
     content = ['start', 'startProject', 'showcaseSubmit'].includes(route.view) || (route.view === 'admin' && route.tab === 'showcase')
@@ -420,6 +425,8 @@ function render() {
             ? billing.view(route)
             : route.view === 'billingPick'
             ? billing.pickView(state.me)
+            : route.view === 'affiliate'
+            ? affiliate.view(route)
           : isCollabView()
             ? meetings.view(route)
             : views[route.view]();
@@ -437,7 +444,7 @@ function render() {
   meetings.afterRender();
   ui.afterRender(location.hash.split('?')[0] || '#/');
   placeLyrChat();
-  document.title = `${route.view.startsWith('mail') ? (route.mailbox || 'Mail') : isAccountView() || isCollabView() || route.view === 'contacts' ? crumb() : route.view === 'marketing' ? `Marketing · ${state.ws?.workspace.name || ''}` : route.view === 'hr' ? `HR · ${state.ws?.workspace.name || ''}` : route.view === 'growth' ? `Ads & budget · ${state.ws?.workspace.name || ''}` : route.view === 'finance' ? `Costs & analytics · ${state.ws?.workspace.name || ''}` : route.view === 'ops' ? `Performance & maintenance · ${state.ws?.workspace.name || ''}` : route.view === 'ads' ? `Ad revenue · ${state.ws?.workspace.name || ''}` : route.view === 'seo' ? `SEO · ${state.ws?.workspace.name || ''}` : route.view === 'billing' ? `Plan & billing · ${state.ws?.workspace.name || ''}` : state.board?.name || state.ws?.workspace.name || 'Workspaces'} | Lyrsoft Work`;
+  document.title = `${route.view.startsWith('mail') ? (route.mailbox || 'Mail') : isAccountView() || isCollabView() || route.view === 'contacts' || route.view === 'affiliate' ? crumb() : route.view === 'marketing' ? `Marketing · ${state.ws?.workspace.name || ''}` : route.view === 'hr' ? `HR · ${state.ws?.workspace.name || ''}` : route.view === 'growth' ? `Ads & budget · ${state.ws?.workspace.name || ''}` : route.view === 'finance' ? `Costs & analytics · ${state.ws?.workspace.name || ''}` : route.view === 'ops' ? `Performance & maintenance · ${state.ws?.workspace.name || ''}` : route.view === 'ads' ? `Ad revenue · ${state.ws?.workspace.name || ''}` : route.view === 'seo' ? `SEO · ${state.ws?.workspace.name || ''}` : route.view === 'billing' ? `Plan & billing · ${state.ws?.workspace.name || ''}` : state.board?.name || state.ws?.workspace.name || 'Workspaces'} | Lyrsoft Work`;
 }
 
 // ------------------------------------------------------------------ Lyr Chat inside Lyrsoft Work
@@ -1165,10 +1172,10 @@ const formActions = {
   },
 };
 
-Object.assign(clickActions, mail.clickActions, account.clickActions, chat.clickActions, meetings.clickActions, contacts.clickActions, drive.clickActions, marketing.clickActions, hr.clickActions, growth.clickActions, finance.clickActions, ops.clickActions, seo.clickActions, ads.clickActions, billing.clickActions, start.clickActions, ui.clickActions);
+Object.assign(clickActions, mail.clickActions, account.clickActions, chat.clickActions, meetings.clickActions, contacts.clickActions, drive.clickActions, marketing.clickActions, hr.clickActions, growth.clickActions, finance.clickActions, ops.clickActions, seo.clickActions, ads.clickActions, billing.clickActions, start.clickActions, affiliate.clickActions, ui.clickActions);
 Object.assign(changeActions, account.changeActions, mail.changeActions, contacts.changeActions, drive.changeActions, marketing.changeActions, hr.changeActions, finance.changeActions);
 const inputActions = { ...account.inputActions, ...mail.inputActions, ...chat.inputActions, ...contacts.inputActions, ...drive.inputActions, ...marketing.inputActions, ...hr.inputActions, ...finance.inputActions };
-Object.assign(formActions, mail.formActions, account.formActions, chat.formActions, meetings.formActions, marketing.formActions, hr.formActions, growth.formActions, finance.formActions, ops.formActions, seo.formActions, start.formActions);
+Object.assign(formActions, mail.formActions, account.formActions, chat.formActions, meetings.formActions, marketing.formActions, hr.formActions, growth.formActions, finance.formActions, ops.formActions, seo.formActions, start.formActions, affiliate.formActions);
 
 app.addEventListener('click', (event) => {
   const target = event.target.closest('[data-click]');

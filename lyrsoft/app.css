@@ -1565,6 +1565,18 @@ a.ws-card:hover {
 
 /* ------------------------------------------------------------ sign-in (signin.js) */
 
+/* The sign-in screen's wrapper sits in the app shell's grid: span every column (not the sidebar's)
+   and never grow wider than the screen. */
+.signin-screen {
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+}
+
+.signin-screen .welcome p {
+  overflow-wrap: anywhere;
+}
+
 .welcome.auth {
   justify-content: flex-start;
   padding-top: max(48px, 8vh);

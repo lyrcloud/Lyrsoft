@@ -1266,6 +1266,7 @@ if (devLogin && WORK_API_BASE.startsWith('http://localhost')) {
 // element so its listeners don't mix with the app's.
 function signInScreen() {
   const screen = document.createElement('div');
+  screen.className = 'signin-screen';
   app.replaceChildren(screen);
   showSignIn(screen, () => {
     screen.remove();

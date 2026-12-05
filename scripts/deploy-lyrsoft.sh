@@ -168,6 +168,15 @@ if [ -f "$APK" ]; then
 else
   echo "No Lyr Chat APK built (npm run android:apk in mobile/); leaving /download/lyrchat.apk as it is."
 fi
+# The Lyr Browser Android app (the "Lyr apps" section on the home page). Built in the LyrBrowser repo:
+# `cd android && ./gradlew assembleRelease`. Set LYRBROWSER_DIR if that repo isn't next to this one's parent.
+BROWSER_APK="${LYRBROWSER_DIR:-$HOME/LyrBrowser}/android/app/build/outputs/apk/release/app-release.apk"
+if [ -f "$BROWSER_APK" ]; then
+  aws s3 cp "$BROWSER_APK" "s3://$BUCKET/download/lyrbrowser.apk" --cache-control "public,max-age=300" \
+    --content-type "application/vnd.android.package-archive" --content-disposition 'attachment; filename="LyrBrowser.apk"'
+else
+  echo "No Lyr Browser APK built ($BROWSER_APK); leaving /download/lyrbrowser.apk as it is."
+fi
 aws s3 cp dist-lyrsoft/brand/lyrchat.webmanifest "s3://$BUCKET/brand/lyrchat.webmanifest" --cache-control "public,max-age=3600" --content-type "application/manifest+json"
 aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*" >/dev/null
 

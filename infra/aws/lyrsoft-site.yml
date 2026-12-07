@@ -38,6 +38,8 @@ Resources:
         SigningBehavior: always
         SigningProtocol: sigv4
 
+  # Live code comes from Lyrcloud's infra/cloudfront/products/lyrsoft-site-www-redirect.js (scripts/deploy-shield-sites.sh),
+  # which runs Lyr Shield first. Change the routing there too, or a deploy that edits this resource drops Lyr Shield.
   # www -> bare domain, so sign-in (whose callback is registered for the bare domain) always works.
   # Also serves folder URLs (/app/, /chat/) from their index.html, and adds the slash to /app and /chat.
   WwwRedirectFunction:

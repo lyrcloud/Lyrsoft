@@ -63,9 +63,11 @@ export function extendPaidThrough(current, period, now = new Date()) {
 }
 
 // What a workspace is on right now: a paid plan until its paid-through date, else Free.
+// A plan Lyr staff granted (granted: true, e.g. free Enterprise for some months) counts the same way, Enterprise included.
 export function currentPlan(row, now = new Date()) {
-  if (row?.plan && paidPlan(row.plan) && row.paidThrough && Date.parse(row.paidThrough) > now.getTime()) {
-    return { plan: row.plan, period: row.period || 'month', paidThrough: row.paidThrough, active: true };
+  const known = paidPlan(row?.plan) || (row?.granted === true && planById(row?.plan) && row.plan !== 'free');
+  if (row?.plan && known && row.paidThrough && Date.parse(row.paidThrough) > now.getTime()) {
+    return { plan: row.plan, period: row.period || 'month', paidThrough: row.paidThrough, active: true, ...(row.granted ? { granted: true } : {}) };
   }
   return { plan: 'free', period: null, paidThrough: row?.paidThrough || null, active: false, lapsed: Boolean(row?.plan && row.plan !== 'free') };
 }

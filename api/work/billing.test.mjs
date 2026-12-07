@@ -26,6 +26,12 @@ test('a workspace is on its paid plan until the paid-through date, then Free', (
   const lapsed = currentPlan({ plan: 'starter', paidThrough: '2026-11-01T00:00:00Z' }, now);
   assert.equal(lapsed.plan, 'free');
   assert.equal(lapsed.lapsed, true);
+  // Staff grants count until their date, Enterprise included; an ungranted Enterprise row doesn't.
+  const granted = currentPlan({ plan: 'enterprise', granted: true, paidThrough: '2027-06-07T00:00:00Z' }, now);
+  assert.equal(granted.plan, 'enterprise');
+  assert.equal(granted.granted, true);
+  assert.equal(currentPlan({ plan: 'enterprise', paidThrough: '2027-06-07T00:00:00Z' }, now).plan, 'free');
+  assert.equal(currentPlan({ plan: 'enterprise', granted: true, paidThrough: '2027-06-07T00:00:00Z' }, new Date('2027-06-08T00:00:00Z')).plan, 'free');
 });
 
 test('paid tools: free trial for 14 days, then locked until a plan covers them', async () => {

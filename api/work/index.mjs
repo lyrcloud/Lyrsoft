@@ -107,7 +107,7 @@ import { registerStartRoutes } from './start.mjs';
 import { registerShowcaseRoutes } from './showcase.mjs';
 import { createPush } from './push.mjs';
 import { registerMarketingRoutes } from './marketing.mjs';
-import { CONTACT_LIMIT_PER_HOUR, cleanContact, contactSubject, contactText, leadsBoard, leadValues } from './leads.mjs';
+import { CONTACT_LIMIT_PER_HOUR, cleanContact, contactSubject, contactText, leadsBoard, leadValues, PRODUCTS, productOf } from './leads.mjs';
 import {
   cleanLyrbotMessages,
   LYRBOT_DAILY_LIMIT,
@@ -1039,13 +1039,15 @@ async function countUse(key, period = 'hour') {
 // Counts this IP's submissions in the current hour; false once over the limit.
 const underContactLimit = async (ip) => (await countUse(`contact#${ip}`)) <= CONTACT_LIMIT_PER_HOUR;
 
-// The leads board lives in a "Lyrsoft Leads" workspace (not "Lyrsoft", which looked like a duplicate of the main one) owned by the super admin, created with the first
-// enquiry. If someone deletes the board or workspace, the next enquiry sets it up again.
-async function leadsLocation() {
-  const config = await get('CONFIG', 'LEADS');
+// Each product's lead sheet lives in its own "<Product> Leads" workspace owned by the super admin, created with
+// its first enquiry ("Lyrsoft Leads", not "Lyrsoft", which looked like a duplicate of the main one). If someone
+// deletes the board or workspace, the next enquiry sets it up again. Lyrsoft keeps its original CONFIG#LEADS row.
+async function leadsLocation(product = 'lyrsoft') {
+  const key = product === 'lyrsoft' ? 'LEADS' : `LEADS#${product}`;
+  const config = await get('CONFIG', key);
   if (config && (await get(`WS#${config.wsId}`, `BOARD#${config.boardId}`))) return config;
-  const { workspace, boardId } = await createWorkspace({ name: 'Lyrsoft Leads', ownerEmail: SUPER_ADMIN_EMAIL, firstBoard: leadsBoard() });
-  const location = { PK: 'CONFIG', SK: 'LEADS', wsId: workspace.wsId, boardId };
+  const { workspace, boardId } = await createWorkspace({ name: `${PRODUCTS[product].name} Leads`, ownerEmail: SUPER_ADMIN_EMAIL, firstBoard: leadsBoard(product) });
+  const location = { PK: 'CONFIG', SK: key, wsId: workspace.wsId, boardId };
   await put(location);
   return location;
 }
@@ -1082,9 +1084,11 @@ async function submitContact(event) {
   return json(201, { ok: true });
 }
 
-// Files an enquiry on the Website leads board and in the support@lyrsoft.com inbox (contact form, AI project starts).
+// Files an enquiry on its product's lead sheet and in that product's support inbox (support@lyrsoft.com when
+// Lyrsoft Mail doesn't have it), then emails the super admin. Used by the contact forms and AI project starts.
 async function fileLead(contact) {
-  const { wsId, boardId } = await leadsLocation();
+  const product = productOf(contact.product);
+  const { wsId, boardId } = await leadsLocation(product);
   const createdAt = now();
   const itemId = newId();
   const board = await get(`WS#${wsId}`, `BOARD#${boardId}`);
@@ -1102,7 +1106,7 @@ async function fileLead(contact) {
     updatedBy: contact.email,
   });
 
-  const mailbox = await contactMailbox();
+  const mailbox = (product !== 'lyrsoft' && (await mailStore.getMailbox(PRODUCTS[product].mailbox))) || (await contactMailbox());
   const leadUrl = `${SITE_URL}/app/#/w/${wsId}/b/${boardId}?item=${itemId}`;
   await mailStore.saveMessage(mailbox.address, {
     direction: 'in',
@@ -1114,6 +1118,13 @@ async function fileLead(contact) {
     createdAt,
   });
   await mailStore.touchMailbox(mailbox.address, 'lastReceivedAt');
+  if (MAIL_FROM) {
+    try {
+      await sendAccountEmail(SUPER_ADMIN_EMAIL, { subject: `New lead: ${contactSubject(contact)}`, text: contactText(contact, leadUrl) });
+    } catch (err) {
+      console.error('Lead email failed', err.name);
+    }
+  }
 }
 
 // ------------------------------------------------------------------ Lyrbot

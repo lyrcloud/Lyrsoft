@@ -48,14 +48,15 @@ await build({
 (cd "$build" && zip -q -X code.zip work.mjs inbound.mjs)
 key="work-api/$(sha256sum "$build/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$build/code.zip" "s3://$ARTIFACTS_BUCKET/$key" >/dev/null
-# ALLOWED_ORIGINS: sites that may call the API from the browser (lyrcloud.com posts its contact form to Lyrsoft
+# ALLOWED_ORIGINS: sites that may call the API from the browser (Lyrpay, Lyrtrip and Lyrshop post the lead widget's form;
+# lyrcloud.com posts its contact form to Lyrsoft
 # Marketing); keep https://lyrsoft.com first. MAIL_DOMAINS=a.com,b.com changes the receiving domains; CONTACT_MAILBOX / MAIL_REPLY_TO change those addresses.
 # Anything not given keeps the stack's current value.
 aws cloudformation deploy --stack-name "$API_STACK" --template-file infra/aws/lyrsoft-work-api.yml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
   --parameter-overrides "LambdaCodeS3Key=$key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" \
     "UserPoolId=$LYR_POOL_ID" "UserPoolClientId=$LYR_CLIENT_ID" "CognitoDomain=$LYR_COGNITO_DOMAIN" \
-    "AllowedOrigins=${ALLOWED_ORIGINS:-https://lyrsoft.com,http://localhost:5174,https://www.lyrcloud.com,https://lyrcloud.com,http://localhost:5173}" ${MAIL_DOMAINS:+"MailDomains=$MAIL_DOMAINS"} \
+    "AllowedOrigins=${ALLOWED_ORIGINS:-https://lyrsoft.com,http://localhost:5174,https://www.lyrcloud.com,https://lyrcloud.com,http://localhost:5173,https://lyrpay.com,https://lyrtrip.com,https://www.lyrtrip.com,https://lyrshop.com,https://www.lyrshop.com}" ${MAIL_DOMAINS:+"MailDomains=$MAIL_DOMAINS"} \
   ${CONTACT_MAILBOX:+"ContactMailbox=$CONTACT_MAILBOX"} ${MAIL_REPLY_TO:+"MailReplyTo=$MAIL_REPLY_TO"}
 API_BASE="$(output "$API_STACK" WorkApiBaseUrl)"
 echo "Work API: $API_BASE"
@@ -158,6 +159,7 @@ aws s3 sync dist-lyrsoft/ "s3://$BUCKET/" --exclude "*" --include "*.html" \
 aws s3 cp dist-lyrsoft/robots.txt "s3://$BUCKET/robots.txt" --cache-control "public,max-age=3600" --content-type "text/plain; charset=utf-8"
 aws s3 cp dist-lyrsoft/sitemap.xml "s3://$BUCKET/sitemap.xml" --cache-control "public,max-age=3600" --content-type "application/xml; charset=utf-8"
 aws s3 cp dist-lyrsoft/lyrchat-widget.js "s3://$BUCKET/lyrchat-widget.js" --cache-control "public,max-age=3600" --content-type "text/javascript; charset=utf-8"
+aws s3 cp dist-lyrsoft/lyr-leads.js "s3://$BUCKET/lyr-leads.js" --cache-control "public,max-age=3600" --content-type "text/javascript; charset=utf-8"
 aws s3 cp dist-lyrsoft/chat/sw.js "s3://$BUCKET/chat/sw.js" --cache-control "public,max-age=0,must-revalidate" --content-type "text/javascript; charset=utf-8"
 # The Lyr Chat Android app, downloaded from the bar Android visitors see (lyrsoft/android-app.js).
 # Built with `npm run android:apk` in mobile/ (kept out of git); without a build the live APK stays as it is.

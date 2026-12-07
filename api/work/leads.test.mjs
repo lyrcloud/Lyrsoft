@@ -34,3 +34,34 @@ test('the inbox message carries the details and a link to the lead', () => {
   assert.match(body, /Email: jane@startup.io/);
   assert.match(body, /Lead: https:\/\/lyrsoft.com\/app\//);
 });
+
+test('every product gets its own lead sheet, topics and wording', async () => {
+  const { PRODUCTS } = await import('./leads.mjs');
+  for (const product of Object.keys(PRODUCTS)) {
+    const board = leadsBoard(product);
+    const columns = cleanColumns(board.columns);
+    cleanGroups(board.groups);
+    const contact = cleanContact({ ...valid, product, service: PRODUCTS[product].topics[0] });
+    assert.equal(contact.product, product);
+    const values = cleanValues(leadValues(contact), columns);
+    assert.equal(values.service, PRODUCTS[product].topics[0]);
+    assert.equal('budget' in values, product === 'lyrsoft');
+  }
+  const pay = cleanContact({ ...valid, product: 'lyrpay', service: 'Developer API' });
+  assert.equal(leadsBoard('lyrpay').name, 'Lyrpay leads');
+  assert.equal(contactSubject(pay), 'Lyrpay enquiry from Jane Founder (Startup)');
+  assert.match(contactText(pay, 'u'), /Topic: Developer API[\s\S]*Sent from the lyrpay.com contact form/);
+  assert.equal(cleanContact({ ...valid, product: 'nope' }).product, 'lyrsoft');
+  assert.equal(cleanContact({ ...valid, product: 'lyrtrip', service: 'Mobile app' }).service, '');
+});
+
+test('the lead widget offers the same topics as the lead sheets', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { PRODUCTS } = await import('./leads.mjs');
+  const widget = readFileSync(new URL('../../lyrsoft/lyr-leads.js', import.meta.url), 'utf8');
+  for (const product of ['lyrcloud', 'lyrshop', 'lyrpay', 'lyrtrip']) {
+    const line = widget.split('\n').find((l) => l.trim().startsWith(`${product}: {`));
+    assert.ok(line, product);
+    assert.deepEqual(JSON.parse(line.match(/topics: (\[.*\])/)[1].replace(/'/g, '"')), PRODUCTS[product].topics, product);
+  }
+});

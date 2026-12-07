@@ -51,6 +51,7 @@ await mkdir(join(OUT, 'chat'), { recursive: true });
 await copyFile(join('lyrsoft', 'lyrchat-sw.js'), join(OUT, 'chat', 'sw.js'));
 // Lyrbot's Lyr Chat button for other sites, at a stable URL they can embed.
 await copyFile(join('lyrsoft', 'lyrchat-widget.js'), join(OUT, 'lyrchat-widget.js'));
+await copyFile(join('lyrsoft', 'lyr-leads.js'), join(OUT, 'lyr-leads.js')); // the contact form other Lyr sites embed
 for (const [source, target] of Object.entries(pages)) {
   let html = await readFile(join('lyrsoft', source), 'utf8');
   // Pages reference assets as "/app/<file>"; links to the app itself ("/app/") are left alone.

@@ -46,14 +46,14 @@
       .open { display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px; border: 0; border-radius: 999px; color: #fff;
         background: ${color}; font-size: 14px; font-weight: 650; cursor: pointer; box-shadow: 0 8px 24px rgba(15, 23, 42, .22); }
       .open svg { width: 18px; height: 18px; }
-      .panel { position: absolute; left: 0; bottom: 56px; width: min(360px, calc(100vw - 36px)); max-height: calc(100vh - 100px); overflow: auto;
+      .panel { position: absolute; left: 0; bottom: 56px; width: min(360px, calc(100vw - 36px)); max-height: calc(100vh - 100px - ${offset}); max-height: calc(100dvh - 100px - ${offset}); overflow: auto; overscroll-behavior: contain;
         padding: 18px; border-radius: 16px; color: #0f172a; background: #fff; box-shadow: 0 18px 48px rgba(15, 23, 42, .28); }
       .panel[hidden] { display: none; }
       h2 { margin: 0 0 4px; font-size: 17px; }
       p { margin: 0 0 12px; color: #475569; font-size: 13px; line-height: 1.45; }
       label { display: block; margin: 0 0 10px; color: #334155; font-size: 12px; font-weight: 600; }
       input, select, textarea { display: block; width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 9px;
-        color: #0f172a; background: #fff; font-size: 14px; font-weight: 400; }
+        color: #0f172a; background: #fff; font-size: 16px; font-weight: 400; } /* 16px: iPhone doesn't zoom in */
       input:focus, select:focus, textarea:focus { outline: 2px solid ${color}; outline-offset: 0; border-color: transparent; }
       textarea { min-height: 96px; resize: vertical; }
       .trap { position: absolute; left: -9999px; }

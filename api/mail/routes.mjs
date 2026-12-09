@@ -4,7 +4,7 @@
 //   PATCH  /mail/mailboxes/{address}                         name, members, catch-all (super admin)
 //   PATCH  /mail/mailboxes/{address}/profile                 photo, display name, colour, description, signature (members)
 //   DELETE /mail/mailboxes/{address}                         stop receiving; history is kept (super admin)
-//   GET    /mail/mailboxes/{address}/threads?status=&cursor= conversation list
+//   GET    /mail/mailboxes/{address}/threads?status=&cursor= conversation list (status=sent: the Sent folder)
 //   POST   /mail/mailboxes/{address}/send                    start a new conversation
 //   GET    /mail/mailboxes/{address}/threads/{thread}        conversation with messages (marks it read)
 //   PATCH  /mail/mailboxes/{address}/threads/{thread}        status (open|closed|spam|trash|restore), assignee, unread
@@ -286,6 +286,10 @@ export function registerMailRoutes(route, { store, s3, ses, bucket, HttpError, l
 
   route('GET', '/mail/mailboxes/{address}/threads', async (me, { address }, _b, query) => {
     const mailbox = await openMailbox(me, address);
+    if (query.get('status') === 'sent') {
+      const { threads, cursor } = await store.listSent(mailbox.address, { cursor: query.get('cursor') || undefined });
+      return { threads: threads.map((t) => ({ ...threadOut(t), sentAt: t.sentAt, sentTo: t.sentTo || null })), cursor };
+    }
     const status = THREAD_STATUSES.includes(query.get('status')) ? query.get('status') : 'open';
     const { threads, cursor } = await store.listThreads(mailbox.address, status, { cursor: query.get('cursor') || undefined });
     return { threads: threads.map(threadOut), cursor };

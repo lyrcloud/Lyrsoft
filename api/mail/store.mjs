@@ -4,10 +4,13 @@
 //   MAILBOX#<address>         META                 mailbox         GSI1: MAILBOX / <address>
 //   MAILBOX#<address>         THREAD#<thread>      conversation    GSI1: INBOX#<address>#<status> / <lastMessageAt>#<thread>
 //   THREAD#<thread>           MSG#<iso>#<msg>      message
+//   SENT#<address>            THREAD#<thread>      Sent folder row  GSI1: SENTBOX#<address> / <lastSentAt>#<thread>
 //   MSGID#<address>#<header>  META                 Message-ID -> thread, for threading replies
 //   INBOUND#<ses id>#<addr>   META                 dedupe marker (SES can deliver an event twice)
 //
-// Conversation statuses are folders: open (Inbox), closed, spam and trash. deleteThread removes a
+// Conversation statuses are folders: open (Inbox), closed, spam and trash. Sent isn't a status: every
+// outgoing message (re)writes its conversation's SENT# row, so Sent lists conversations by when we last
+// wrote in them, whatever folder they're in (except Spam and Trash). deleteThread removes a
 // conversation for good: its messages, Message-ID links and stored files.
 //
 // Bodies over a few KB and all HTML live in the mail bucket, not DynamoDB (400 KB item limit):
@@ -146,7 +149,36 @@ export function createMailStore({ ddb, s3, table, bucket }) {
       attachmentCount: (thread?.attachmentCount || 0) + item.attachments.length,
     };
     await ddb.send(new PutCommand({ TableName: table, Item: next }));
+    if (message.direction === 'out') await markSent(address, threadId, createdAt, item.to[0] || '');
     return { thread: next, message: item };
+  }
+
+  // The conversation's row in the Sent folder, newest outgoing message first.
+  async function markSent(address, threadId, sentAt, sentTo) {
+    await ddb.send(new PutCommand({
+      TableName: table,
+      Item: { PK: `SENT#${address}`, SK: `THREAD#${threadId}`, GSI1PK: `SENTBOX#${address}`, GSI1SK: `${sentAt}#${threadId}`, threadId, sentAt, sentTo },
+    }));
+  }
+
+  // Sent folder: conversations we wrote in, newest first, with the thread's current state. Ones in Spam
+  // or Trash (or deleted) are left out, so a page can be shorter than `limit`.
+  async function listSent(address, { limit = 50, cursor } = {}) {
+    const page = await ddb.send(new QueryCommand({
+      TableName: table,
+      IndexName: 'GSI1',
+      KeyConditionExpression: 'GSI1PK = :pk',
+      ExpressionAttributeValues: { ':pk': `SENTBOX#${address}` },
+      ScanIndexForward: false,
+      Limit: limit,
+      ExclusiveStartKey: cursor ? JSON.parse(Buffer.from(cursor, 'base64url').toString()) : undefined,
+    }));
+    const rows = page.Items || [];
+    const threads = await Promise.all(rows.map((row) => getThread(address, row.threadId).then((t) => t && { ...t, sentAt: row.sentAt, sentTo: row.sentTo })));
+    return {
+      threads: threads.filter((t) => t && !['spam', 'trash'].includes(t.status)),
+      cursor: page.LastEvaluatedKey ? Buffer.from(JSON.stringify(page.LastEvaluatedKey)).toString('base64url') : null,
+    };
   }
 
   // Changes status / assignee / unread, keeping the inbox index in step with the status.
@@ -170,6 +202,7 @@ export function createMailStore({ ddb, s3, table, bucket }) {
       }
       await ddb.send(new DeleteCommand({ TableName: table, Key: { PK: message.PK, SK: message.SK } }));
     }
+    await ddb.send(new DeleteCommand({ TableName: table, Key: { PK: `SENT#${address}`, SK: `THREAD#${threadId}` } }));
     await ddb.send(new DeleteCommand({ TableName: table, Key: { PK: `MAILBOX#${address}`, SK: `THREAD#${threadId}` } }));
   }
 
@@ -241,6 +274,8 @@ export function createMailStore({ ddb, s3, table, bucket }) {
     updateThread,
     deleteThread,
     listThreads,
+    listSent,
+    markSent,
     countThreads,
     listMessages,
     claimInbound,

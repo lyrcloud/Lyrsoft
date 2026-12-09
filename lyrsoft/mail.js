@@ -1,17 +1,18 @@
 // Lyrsoft Mail: shared inboxes (support@lyrtrip.com and so on) inside Lyrsoft Work.
-// Routes: #/mail/<address>?status=open|closed|spam|trash&thread=<id>, and #/mail/settings (super admin).
+// Routes: #/mail/<address>?status=open|sent|closed|spam|trash&thread=<id>, and #/mail/settings (super admin).
 // Mail opens as one window with a tab per mailbox (photo, name, unread count) and a Manage tab. Each
 // mailbox has a profile its members can edit: photo, display name, colour, description and signature.
-// Folders: Inbox (open), Closed, Spam and Trash. Delete moves a conversation to Trash; Delete forever
+// Folders: Inbox (open), Sent (conversations we wrote in, whatever their status), Closed, Spam and Trash. Delete moves a conversation to Trash; Delete forever
 // and Empty trash/spam remove it for good. Checkboxes select conversations for bulk actions.
 // The app shell (app.js) owns routing and rendering; this module loads mail data and renders views.
 
 import { avatarHtml, imageFileToAvatar } from './avatar.js';
 
-const STATUS_LABELS = { open: 'Inbox', closed: 'Closed', spam: 'Spam', trash: 'Trash' };
-const FOLDER_ICONS = { open: '📥', closed: '✓', spam: '⚠', trash: '🗑' };
+const STATUS_LABELS = { open: 'Inbox', sent: 'Sent', closed: 'Closed', spam: 'Spam', trash: 'Trash' };
+const FOLDER_ICONS = { open: '📥', sent: '📤', closed: '✓', spam: '⚠', trash: '🗑' };
 const EMPTY_TEXT = {
   open: 'All caught up. 🎉',
+  sent: 'Nothing sent yet. Emails and replies you send from this mailbox show up here.',
   closed: 'No closed conversations.',
   spam: 'No spam. Messages that fail spam or virus checks land here.',
   trash: 'Trash is empty.',
@@ -19,6 +20,7 @@ const EMPTY_TEXT = {
 // Bulk actions offered in each folder: [action, label, danger?]
 const FOLDER_ACTIONS = {
   open: [['closed', '✓ Close'], ['read', 'Mark read'], ['unread', 'Mark unread'], ['spam', '⚠ Spam'], ['trash', '🗑 Delete', true]],
+  sent: [['read', 'Mark read'], ['unread', 'Mark unread'], ['closed', '✓ Close'], ['trash', '🗑 Delete', true]],
   closed: [['open', 'Reopen'], ['spam', '⚠ Spam'], ['trash', '🗑 Delete', true]],
   spam: [['open', 'Not spam'], ['delete', 'Delete forever', true]],
   trash: [['restore', '↩ Restore'], ['delete', 'Delete forever', true]],
@@ -262,14 +264,15 @@ export function createMail({ api, esc, toast, render, go, withParams, initial, f
   // ------------------------------------------------------------------ inbox view
 
   function threadRow(t, route) {
-    const who = t.lastDirection === 'out' ? `To: ${esc(t.participants[0] || '')}` : esc(t.lastFrom?.name || t.lastFrom?.address || '');
+    const sentView = route.params.get('status') === 'sent';
+    const who = sentView || t.lastDirection === 'out' ? `To: ${esc((sentView && t.sentTo) || t.participants[0] || '')}` : esc(t.lastFrom?.name || t.lastFrom?.address || '');
     const href = `#/mail/${encodeURIComponent(route.mailbox)}?${new URLSearchParams({ ...(route.params.get('status') ? { status: route.params.get('status') } : {}), thread: t.id })}`;
     const ticked = mail.selected.has(t.id);
     return `
       <div class="thread-item${ticked ? ' selected' : ''}">
       <label class="thread-check" title="Select"><input type="checkbox" data-change="mail-select" data-id="${esc(t.id)}"${ticked ? ' checked' : ''} aria-label="Select ${esc(t.subject)}" /></label>
       <a class="thread-row${t.unread ? ' unread' : ''}" href="${href}"${route.params.get('thread') === t.id ? ' aria-current="true"' : ''}>
-        <span class="thread-top"><b>${who}</b><time>${shortDate(t.lastMessageAt)}</time></span>
+        <span class="thread-top"><b>${who}</b><time>${shortDate((sentView && t.sentAt) || t.lastMessageAt)}</time></span>
         <span class="thread-subject">${esc(t.subject)}${t.messageCount > 1 ? ` <span class="muted">(${t.messageCount})</span>` : ''}</span>
         <span class="thread-snippet">${esc(t.snippet)}</span>
         <span class="thread-tags">
@@ -573,7 +576,9 @@ export function createMail({ api, esc, toast, render, go, withParams, initial, f
       const { thread } = await api('PATCH', threadPath(), changes);
       mail.convo.thread = thread;
       await refreshList(currentRoute.value);
-      if ('status' in changes && changes.status !== (currentRoute.value.params.get('status') || 'open')) {
+      const folder = currentRoute.value.params.get('status') || 'open';
+      const leaves = folder === 'sent' ? ['spam', 'trash'].includes(changes.status) : changes.status !== folder;
+      if ('status' in changes && leaves) {
         go(withParams({ thread: null }));
       } else render();
       if (message) toast(message);

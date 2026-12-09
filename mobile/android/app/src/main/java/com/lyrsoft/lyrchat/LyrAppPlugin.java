@@ -1,10 +1,21 @@
 package com.lyrsoft.lyrchat;
 
+import android.Manifest;
+import android.database.Cursor;
+import android.provider.ContactsContract;
+
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Tells lyrsoft.com/chat/ about this build. Push notifications need Firebase, which is only set up
@@ -14,8 +25,12 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  *
  * Calls: callStart / callSpeaker / callVideo / callEnd route the call's sound (CallAudio) and keep the
  * call alive in the background (OngoingCallService). "Hang up" on that notification fires "hangup".
+ *
+ * Contacts: readContacts asks for READ_CONTACTS once and returns the whole address book as
+ * { contacts: [{ name: [], tel: [], email: [], address: [{ addressLine: [] }] }] }, the same shape as the
+ * web Contact Picker, so Lyr Chat's import treats both alike.
  */
-@CapacitorPlugin(name = "LyrApp")
+@CapacitorPlugin(name = "LyrApp", permissions = { @Permission(alias = "contacts", strings = { Manifest.permission.READ_CONTACTS }) })
 public class LyrAppPlugin extends Plugin {
     private static LyrAppPlugin instance;
 
@@ -45,6 +60,7 @@ public class LyrAppPlugin extends Plugin {
         result.put("sounds", true);
         result.put("callAudio", true);
         result.put("nativeSounds", true);
+        result.put("contacts", true);
         call.resolve(result);
     }
 
@@ -131,6 +147,76 @@ public class LyrAppPlugin extends Plugin {
         CallAudio.stop(getActivity());
         OngoingCallService.stop(getContext());
         call.resolve();
+    }
+
+    @PluginMethod
+    public void readContacts(PluginCall call) {
+        if (getPermissionState("contacts") != PermissionState.GRANTED) {
+            requestPermissionForAlias("contacts", call, "contactsPermission");
+            return;
+        }
+        new Thread(() -> readAllContacts(call)).start();
+    }
+
+    @PermissionCallback
+    private void contactsPermission(PluginCall call) {
+        if (getPermissionState("contacts") == PermissionState.GRANTED) new Thread(() -> readAllContacts(call)).start();
+        else call.reject("Contacts permission denied");
+    }
+
+    private static void add(JSObject entry, String key, Object value) {
+        try {
+            if (!entry.has(key)) entry.put(key, new JSArray());
+            entry.getJSONArray(key).put(value);
+        } catch (org.json.JSONException ignored) {
+        }
+    }
+
+    private void readAllContacts(PluginCall call) {
+        String[] mimes = {
+            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+        };
+        String[] projection = { ContactsContract.Data.CONTACT_ID, ContactsContract.Data.DISPLAY_NAME, ContactsContract.Data.MIMETYPE, ContactsContract.Data.DATA1 };
+        Map<Long, JSObject> byId = new LinkedHashMap<>();
+        try (Cursor c = getContext().getContentResolver().query(ContactsContract.Data.CONTENT_URI, projection,
+                ContactsContract.Data.MIMETYPE + " IN (?,?,?,?)", mimes, ContactsContract.Data.DISPLAY_NAME + " ASC")) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    String value = c.getString(3);
+                    JSObject entry = byId.get(id);
+                    if (entry == null) {
+                        entry = new JSObject();
+                        if (name != null && !name.trim().isEmpty()) add(entry, "name", name.trim());
+                        byId.put(id, entry);
+                    }
+                    if (value == null || value.trim().isEmpty()) continue;
+                    value = value.trim();
+                    if (mime.equals(mimes[0])) add(entry, "tel", value);
+                    else if (mime.equals(mimes[1])) add(entry, "email", value);
+                    else if (mime.equals(mimes[2])) {
+                        JSObject address = new JSObject();
+                        JSArray lines = new JSArray();
+                        lines.put(value.replace('\n', ' '));
+                        address.put("addressLine", lines);
+                        add(entry, "address", address);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            call.reject("Couldn't read your contacts: " + e.getMessage());
+            return;
+        }
+        JSArray list = new JSArray();
+        for (JSObject entry : byId.values()) if (entry.has("tel") || entry.has("email")) list.put(entry);
+        JSObject result = new JSObject();
+        result.put("contacts", list);
+        call.resolve(result);
     }
 
     @Override

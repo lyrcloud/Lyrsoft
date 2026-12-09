@@ -25,6 +25,7 @@ import { APK_URL, inApp, isAndroid, showAndroidAppBar } from './android-app.js';
 import { lyrbotAvatar, lyrbotSnippet, mountLyrbot } from './lyrchat-bot.js';
 // Remembers a Lyr affiliate's ?ref= code on load; claimed for the account once signed in.
 import { claimReferral } from './referral.js';
+import { fromDeviceContact, parseContactsFile } from './contacts-formats.js';
 
 const TOKENS_KEY = 'lyrcloud.auth.tokens';
 const KEEP_KEY = 'lyrchat.tokens';
@@ -987,7 +988,7 @@ function contactRow(c) {
 
 function contactsListHtml() {
   if (S.book === null) return '<p class="loading">Loading your contacts…</p>';
-  if (!S.book.length) return `<div class="lc-empty"><p>Your Lyrsoft Contacts are empty.</p><p class="lc-note">Import your phone’s or Google’s contacts there, and everyone who’s on Lyrsoft shows up here.</p><div class="lc-invite-buttons"><button class="btn primary" data-act="add-contact">＋ New contact</button><a class="btn" href="/app/#/contacts" target="_blank" rel="noopener">📇 Import contacts</a></div></div>`;
+  if (!S.book.length) return `<div class="lc-empty"><p>Your Lyrsoft Contacts are empty.</p><p class="lc-note">Import your phone’s or Google’s contacts, and everyone who’s on Lyrsoft shows up here.</p><div class="lc-invite-buttons"><button class="btn primary" data-act="add-contact">＋ New contact</button><button class="btn" data-act="import-contacts">📇 Import contacts</button></div></div>`;
   const q = S.contactQuery.trim().toLowerCase();
   const on = onLyrChat().filter((c) => contactMatches(c, q));
   const rest = S.book.filter(reachableContact).filter((c) => contactMatches(c, q));
@@ -1001,7 +1002,7 @@ function contactsListHtml() {
 }
 
 function contactsHtml() {
-  return `${sideHead('Contacts', `<a class="lc-icon" href="/app/#/contacts" target="_blank" rel="noopener" title="Import contacts" aria-label="Import contacts">${icon('contacts')}</a><button class="lc-icon" data-act="add-contact" title="New contact" aria-label="New contact">${icon('plus')}</button>`)}
+  return `${sideHead('Contacts', `<button class="lc-icon" data-act="import-contacts" title="Import contacts" aria-label="Import contacts">${icon('contacts')}</button><button class="lc-icon" data-act="add-contact" title="New contact" aria-label="New contact">${icon('plus')}</button>`)}
     <div class="lc-search"><input type="search" placeholder="Search contacts" value="${esc(S.contactQuery)}" data-input="contact-search" aria-label="Search contacts" /></div>
     <p class="lc-note">From your Lyrsoft Contacts. People who are on Lyrsoft (by email, or by a mobile number they verified) appear automatically.</p>
     <div class="lc-list lc-contacts">${contactsListHtml()}</div>`;
@@ -1108,6 +1109,129 @@ function addContactDialog({ name = '', phone = '', email = '' } = {}) {
   });
   node.showModal();
   setTimeout(() => form.querySelector(name ? 'input[name="phone"]' : 'input[name="name"]').focus());
+}
+
+// ---------------------------------------------------------------- Import contacts
+// Right here in Lyr Chat, so it works in the phone app too: the app reads the phone's address book
+// (LyrApp.readContacts, Android app 1.6.0+), Chrome on Android uses the Contact Picker, and everywhere
+// else (iPhone, older apps) a .vcf file exported from the Contacts app. Same POST /contacts/import as Work.
+const IMPORT_CHUNK = 400;
+const nativeContacts = async () => {
+  const info = await Native?.LyrApp?.info?.().catch(() => null);
+  return Boolean(info?.contacts);
+};
+const hasContactPicker = () => 'contacts' in navigator && 'select' in navigator.contacts;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+async function importContactsDialog() {
+  const fromApp = await nativeContacts();
+  const picker = !fromApp && hasContactPicker();
+  const ios = isIOS();
+  const node = document.createElement('dialog');
+  node.className = 'dialog lc-dialog';
+  const fileHelp = ios
+    ? `<ol class="lc-steps"><li>Open the <b>Contacts</b> app → <b>Lists</b> (top left).</li><li>Touch and hold <b>All Contacts</b> → <b>Export</b> → <b>Save to Files</b>.</li><li>Come back and tap <b>Choose .vcf file</b>.</li></ol>`
+    : `<ol class="lc-steps"><li>Open your phone’s <b>Contacts</b> app → ⋮ or Settings → <b>Export</b> (or Import/export) → save a <b>.vcf</b> file.</li><li>Come back and tap <b>Choose .vcf file</b>.</li></ol>`;
+  node.innerHTML = `<div class="lc-import"><h2>Import contacts</h2>
+    <div data-step="pick">
+      ${fromApp || picker ? `<button type="button" class="btn primary lc-wide" data-phone>📱 Import from this phone</button><p class="lc-note">${fromApp ? 'Lyr Chat asks once for permission to read your contacts.' : 'Pick the contacts you want, or select all.'}</p>` : ''}
+      ${fromApp || picker ? '<p class="lc-note"><b>Or</b> use a contacts file:</p>' : fileHelp}
+      <label class="btn lc-wide${fromApp || picker ? '' : ' primary'}">📂 Choose .vcf file<input type="file" multiple accept=".vcf,.vcard,.csv,.json,text/vcard,text/x-vcard,text/directory,text/csv,application/json" hidden /></label>
+      <p class="lc-note">Works with phone exports, Google, iCloud and Outlook (vCard or CSV).</p>
+    </div>
+    <div data-step="preview" hidden></div>
+    <p class="lc-form-error" role="alert" hidden></p>
+    <div class="row end"><button type="button" class="btn" data-close>Close</button></div></div>`;
+  document.body.append(node);
+  const error = node.querySelector('.lc-form-error');
+  const preview = node.querySelector('[data-step="preview"]');
+  const fail = (message) => {
+    error.textContent = message || '';
+    error.hidden = !message;
+  };
+  let pending = null;
+  const show = (contacts, source, label) => {
+    fail('');
+    contacts = contacts.filter((c) => c && (c.phones.length || c.emails.length || c.name));
+    if (!contacts.length) return fail(`No contacts found in ${label}.`);
+    pending = { contacts, source };
+    const withPhone = contacts.filter((c) => c.phones.length).length;
+    preview.innerHTML = `<p><b>${contacts.length.toLocaleString()}</b> contact${contacts.length === 1 ? '' : 's'} found in ${esc(label)} (${withPhone.toLocaleString()} with a phone number).</p>
+      <p class="lc-note">People already in your contacts get the new details added; nothing is overwritten.</p>
+      <p class="lc-note" data-progress hidden></p>
+      <div class="row end"><button type="button" class="btn" data-back>Back</button><button type="button" class="btn primary" data-go>Import ${contacts.length.toLocaleString()}</button></div>`;
+    node.querySelector('[data-step="pick"]').hidden = true;
+    preview.hidden = false;
+  };
+  node.addEventListener('close', () => node.remove());
+  node.querySelector('[data-close]').addEventListener('click', () => node.close());
+  node.querySelector('input[type="file"]').addEventListener('change', async (event) => {
+    const files = [...event.target.files];
+    const found = [];
+    try {
+      for (const file of files) {
+        if (file.size > 30 * 1024 * 1024) return fail(`${file.name} is too big (30 MB at most).`);
+        found.push(...parseContactsFile(file.name, await file.text()).contacts);
+      }
+    } catch {
+      return fail('Couldn’t read that file. Choose a .vcf (vCard) or CSV contacts file.');
+    }
+    if (files.length) show(found, null, files.length === 1 ? files[0].name : `${files.length} files`);
+  });
+  node.querySelector('[data-phone]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    fail('');
+    button.disabled = true;
+    try {
+      let entries;
+      if (fromApp) {
+        button.textContent = 'Reading your contacts…';
+        ({ contacts: entries } = await Native.LyrApp.readContacts());
+      } else {
+        const props = await navigator.contacts.getProperties();
+        entries = await navigator.contacts.select(['name', 'email', 'tel', ...(props.includes('address') ? ['address'] : [])], { multiple: true });
+      }
+      show((entries || []).map(fromDeviceContact), 'device', 'your phone');
+    } catch (err) {
+      const denied = /denied|permission/i.test(err?.message || '');
+      if (denied) fail('Lyr Chat isn’t allowed to read your contacts. Allow it in your phone’s Settings → Apps → Lyr Chat → Permissions → Contacts, or use a .vcf file.');
+      else if (err?.name !== 'AbortError' && err?.name !== 'InvalidStateError') fail(err?.message || String(err));
+    }
+    button.disabled = false;
+    button.textContent = '📱 Import from this phone';
+  });
+  preview.addEventListener('click', async (event) => {
+    if (event.target.closest('[data-back]')) {
+      preview.hidden = true;
+      node.querySelector('[data-step="pick"]').hidden = false;
+      return;
+    }
+    const go = event.target.closest('[data-go]');
+    if (!go || !pending) return;
+    go.disabled = true;
+    preview.querySelector('[data-back]').disabled = true;
+    const progress = preview.querySelector('[data-progress]');
+    progress.hidden = false;
+    const totals = { created: 0, updated: 0, unchanged: 0, skipped: 0, full: false };
+    try {
+      const { contacts, source } = pending;
+      for (let i = 0; i < contacts.length; i += IMPORT_CHUNK) {
+        progress.textContent = `Importing ${i.toLocaleString()} of ${contacts.length.toLocaleString()}…`;
+        const result = await api('POST', '/contacts/import', { contacts: contacts.slice(i, i + IMPORT_CHUNK), ...(source ? { source } : {}) });
+        for (const k of ['created', 'updated', 'unchanged', 'skipped']) totals[k] += result[k] || 0;
+        totals.full ||= result.full;
+      }
+      node.close();
+      const parts = [totals.created && `${totals.created.toLocaleString()} added`, totals.updated && `${totals.updated.toLocaleString()} updated`, totals.unchanged && `${totals.unchanged.toLocaleString()} already there`].filter(Boolean);
+      toast(`Contacts imported: ${parts.join(', ') || 'nothing new'}.${totals.full ? ' Your address book is full.' : ''}`);
+    } catch (err) {
+      fail(`${err.message} Contacts sent before this were saved; importing again won’t duplicate them.`);
+      go.disabled = false;
+      preview.querySelector('[data-back]').disabled = false;
+    }
+    await loadBook(true);
+  });
+  node.showModal();
 }
 
 function newGroupHtml() {
@@ -1590,6 +1714,7 @@ const actions = {
       toast(error.message);
     }
   },
+  'import-contacts': () => importContactsDialog(),
   'add-contact': (t) => addContactDialog({ phone: t.dataset.phone || '', email: t.dataset.email || '' }),
   'invite-contact': (t) => {
     const c = S.book?.find((x) => x.id === t.dataset.id);

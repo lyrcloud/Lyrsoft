@@ -730,6 +730,44 @@ body.lyrchat {
   margin: 0;
 }
 
+.lc-import {
+  display: grid;
+  gap: 12px;
+  width: min(380px, calc(100vw - 48px));
+  padding: 16px;
+}
+
+.lc-import h2 {
+  margin: 0;
+}
+
+.lc-import [data-step] {
+  display: grid;
+  gap: 10px;
+}
+
+.lc-import [data-step][hidden] {
+  display: none;
+}
+
+.lc-import .lc-note,
+.lc-import p {
+  margin: 0;
+}
+
+.lc-import .lc-wide {
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  cursor: pointer;
+}
+
+.lc-steps {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
 .lc-form-error {
   margin: 0;
   padding: 8px 12px;

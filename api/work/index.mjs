@@ -66,7 +66,7 @@ import { registerMeetingAppRoutes } from './meeting-apps.mjs';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns';
-import { emailTrusted, isStaff, providerFromUsername, roleFor, userUpdateError } from '../account/roles.mjs';
+import { emailTrusted, isStaff, providerFor, roleFor, userUpdateError } from '../account/roles.mjs';
 import { buildRawEmail, canUseMailbox, cleanMailLinks, isMailStaff, linkedAddresses, mailDomains } from '../mail/model.mjs';
 import {
   adminProfile,
@@ -275,7 +275,7 @@ async function identify(event) {
   // client doesn't grant, so every call failed and signed-in users were sent back to sign in.
   const user = await cognitoUser(token, claims.username);
   // The provider comes from the username ("GoogleOIDC_123…"), in whatever case Cognito sends it.
-  const provider = providerFromUsername(user.username || claims.username);
+  const provider = providerFor(user.username || claims.username, user.identities);
   const email = String(user.email || '').toLowerCase();
   if (!email || !emailTrusted(provider, user.email_verified)) {
     throw new HttpError(403, 'Please sign in with Google, or with an email address you’ve confirmed. GitHub sign-in isn’t supported in Lyrsoft.');

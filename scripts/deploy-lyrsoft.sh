@@ -6,6 +6,8 @@
 #   4. the lyrsoft.com TLS certificate (first run: prints DNS records to add in Cloudflare, then waits)
 #   5. hosting (infra/aws/lyrsoft-site.yml), the website (lyrsoft/home.html) and the app (lyrsoft/, served at /app/)
 # Safe to re-run; later runs just ship new code.
+# ATTACH_DOMAIN=false creates the distribution without lyrsoft.com and www, for when another distribution (in any
+# account) still holds them. Move them with `aws cloudfront associate-alias`, then deploy again without it.
 set -euo pipefail
 
 DOMAIN="${DOMAIN:-lyrsoft.com}"
@@ -144,7 +146,8 @@ fi
 
 # 5. Hosting and app -------------------------------------------------------------------------
 aws cloudformation deploy --stack-name "$SITE_STACK" --template-file infra/aws/lyrsoft-site.yml \
-  --no-fail-on-empty-changeset --parameter-overrides "DomainName=$DOMAIN" "CertificateArn=$cert" "ApiDomainName=${API_BASE#https://}"
+  --no-fail-on-empty-changeset --parameter-overrides "DomainName=$DOMAIN" "CertificateArn=$cert" "ApiDomainName=${API_BASE#https://}" \
+  ${ATTACH_DOMAIN:+"AttachDomain=$ATTACH_DOMAIN"}
 BUCKET="$(output "$SITE_STACK" BucketName)"
 DISTRIBUTION="$(output "$SITE_STACK" DistributionId)"
 CF_DOMAIN="$(output "$SITE_STACK" DistributionDomainName)"

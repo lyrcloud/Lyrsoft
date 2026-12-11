@@ -12,6 +12,16 @@ Parameters:
   ApiDomainName:
     Type: String
     Description: The work API's execute-api host. lyrsoft.com/public/* (marketing links and signup forms) is forwarded to it.
+  AttachDomain:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      'false' creates the distribution without the domain and www, for when another distribution (in any account)
+      still holds them. Move them over with `aws cloudfront associate-alias`, then deploy again with 'true'.
+
+Conditions:
+  AttachDomain: !Equals [!Ref AttachDomain, 'true']
 
 Resources:
   SiteBucket:
@@ -74,9 +84,10 @@ Resources:
       DistributionConfig:
         Enabled: true
         Comment: Lyrsoft website and Lyrsoft Work
-        Aliases:
-          - !Ref DomainName
-          - !Sub 'www.${DomainName}'
+        Aliases: !If
+          - AttachDomain
+          - [!Ref DomainName, !Sub 'www.${DomainName}']
+          - !Ref AWS::NoValue
         DefaultRootObject: index.html
         HttpVersion: http2and3
         PriceClass: PriceClass_All

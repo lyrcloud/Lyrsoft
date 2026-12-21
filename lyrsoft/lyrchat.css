@@ -1292,3 +1292,54 @@ body.lyrchat {
   display: block;
   color: var(--muted);
 }
+
+/* Long-press sheet for a chat in the list */
+.lc-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(320px, calc(100vw - 48px));
+  padding: 16px;
+}
+
+.lc-sheet h2 {
+  margin: 0 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-sheet button {
+  padding: 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lc-sheet button:hover {
+  background: var(--hover);
+}
+
+.lc-sheet button.danger {
+  color: var(--danger, #d93025);
+}
+
+.lc-sheet [data-close] {
+  margin-top: 6px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* Long press opens options on phones, so it shouldn't also select text or pop the link preview. */
+@media (hover: none) {
+  .lc-row,
+  .chat-msg {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

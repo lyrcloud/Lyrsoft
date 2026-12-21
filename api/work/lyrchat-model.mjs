@@ -393,13 +393,15 @@ export function pollOut(poll, me, nameOf = (e) => e) {
 
 // ------------------------------------------------------------------ my own chat settings
 //
-// CHATPREF#<email> <conv> = { muted: 'always' | iso until | null, archived, pinned }. Muted chats don't
+// CHATPREF#<email> <conv> = { muted: 'always' | iso until | null, archived, pinned, clearedAt }. Muted chats don't
 // notify; archived ones move under Archived until a new message comes in (unless still muted).
+// { cleared: true } is "Delete chat for me": messages up to now are hidden from me only, and the chat
+// leaves my list until someone writes again (it also stops being pinned or archived).
 
 export const MUTE_FOR = { '8h': 8 * 3600_000, '1w': 7 * 864e5, always: null };
 
 export function cleanPrefs(value, current = {}, now = Date.now()) {
-  const out = { muted: current.muted || null, archived: Boolean(current.archived), pinned: Boolean(current.pinned) };
+  const out = { muted: current.muted || null, archived: Boolean(current.archived), pinned: Boolean(current.pinned), clearedAt: current.clearedAt || null };
   if (value && 'muted' in value) {
     const m = value.muted;
     if (!m) out.muted = null;
@@ -409,7 +411,11 @@ export function cleanPrefs(value, current = {}, now = Date.now()) {
   }
   if (value && 'archived' in value) out.archived = Boolean(value.archived);
   if (value && 'pinned' in value) out.pinned = Boolean(value.pinned);
+  if (value?.cleared) Object.assign(out, { clearedAt: new Date(now).toISOString(), pinned: false, archived: false });
   return out;
 }
+
+// Hidden from my list after "Delete chat for me", until a newer message arrives.
+export const clearedForMe = (prefs, lastMessageAt) => Boolean(prefs?.clearedAt && !(String(lastMessageAt || '') > prefs.clearedAt));
 
 export const isMuted = (prefs, now = Date.now()) => Boolean(prefs?.muted && (prefs.muted === 'always' || Date.parse(prefs.muted) > now));

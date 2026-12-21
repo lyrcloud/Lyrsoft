@@ -95,6 +95,7 @@ import {
   ADDRESS_BOOK_CACHE_MS,
   ADDRESS_BOOK_PHONES_PER_DAY,
   bookVersion,
+  clearedForMe,
   matchAddressBook,
   answerCall,
   CALL_RING_MS,
@@ -148,7 +149,6 @@ import {
   attendeeExternalId,
   canManageMeeting,
   canSeeMeeting,
-  canClearCallHistory,
   canDeleteConversation,
   canDeleteMeeting,
   canDeleteMessage,
@@ -323,6 +323,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     const prefs = new Map((await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `CHATPREF#${me.email}` } })).map((r) => [r.SK, r]));
     const out = (conv, meta, extra) => {
       const p = prefs.get(conv);
+      if (clearedForMe(p, meta?.lastMessageAt)) return null;
       return {
         id: conv,
         lastMessageAt: meta?.lastMessageAt || null,
@@ -337,7 +338,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     };
     const channels = await Promise.all(
       (await memberships(me.email)).map(async (m) => out(channelId(m.wsId), await get(`CHAT#${channelId(m.wsId)}`, 'META'), { type: 'ws', title: m.wsName, wsId: m.wsId })),
-    );
+    ).then((list) => list.filter(Boolean));
     const dmRows = await queryAll({ IndexName: 'GSI1', KeyConditionExpression: 'GSI1PK = :pk', ExpressionAttributeValues: { ':pk': `CHATUSER#${me.email}` } });
     const contacts = await contactsFor(me);
     const names = new Map(contacts.map((c) => [c.email, c.name]));
@@ -797,7 +798,10 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     const serverTime = now();
     const { meta } = await openConversation(me, conv);
     const since = query.get('since') || query.get('after');
-    const rows = await queryAll({ KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `CHAT#${conv}`, ':sk': 'MSG#' } });
+    const prefs = (await get(`CHATPREF#${me.email}`, conv)) || {};
+    // After "Delete chat for me", only messages written since then.
+    const rows = (await queryAll({ KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `CHAT#${conv}`, ':sk': 'MSG#' } }))
+      .filter((m) => !prefs.clearedAt || m.createdAt > prefs.clearedAt);
     // New or changed (edited, unsent, reacted to) since the last poll; else the newest 100.
     const messages = since ? rows.filter((m) => m.createdAt > since || (m.updatedAt || '') > since) : rows.slice(-100);
     if (meta.lastMessageAt) await put({ PK: `CHATREAD#${me.email}`, SK: conv, lastReadAt: meta.lastMessageAt });
@@ -817,7 +821,6 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     const request = type === 'dm' ? requestState(meta, me.email) : 'none';
     const groupAdmin = type === 'group' && isGroupAdmin(meta, me.email, me.globalRole);
     const starred = new Set((await queryAll({ KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `STAR#${me.email}`, ':sk': `${conv}#` } })).map((r) => r.id));
-    const prefs = (await get(`CHATPREF#${me.email}`, conv)) || {};
     const out = {
       serverTime,
       conversation: {
@@ -837,7 +840,7 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
         canEditInfo: type === 'group' ? canEditGroupInfo(meta, me.email, me.globalRole) : false,
         canAdd: type === 'group' ? canAddToGroup(meta, me.email, me.globalRole) : false,
         inviteCode: groupAdmin ? meta.inviteCode || null : null,
-        pins: meta.pins || [],
+        pins: (meta.pins || []).filter((p) => !prefs.clearedAt || String(p.at || '') > prefs.clearedAt),
         prefs: { muted: isMuted(prefs) ? prefs.muted : null, archived: Boolean(prefs.archived), pinned: Boolean(prefs.pinned) },
         canCall: type === 'group' || (type === 'dm' && canCall(meta, me.email, blocked || (await blockedBy(other, me.email)))),
       },
@@ -1401,8 +1404,8 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     if (meeting?.callId === call.callId) await deleteMeeting(meeting);
   }
 
+  // Anyone can remove calls from their own history; only the super admin deletes one for everyone.
   route('DELETE', '/calls/{id}', async (me, { id }, _b, query) => {
-    if (!canClearCallHistory(me.globalRole)) throw new HttpError(403, 'Only admins can delete call history.');
     const call = CALL_ID_RE.test(String(id)) ? await get(`CALL#${id}`, 'META') : null;
     if (!call) throw new HttpError(404, 'Call not found.');
     if (query?.get('everyone')) {
@@ -1416,7 +1419,6 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
   });
 
   route('DELETE', '/calls', async (me) => {
-    if (!canClearCallHistory(me.globalRole)) throw new HttpError(403, 'Only admins can delete call history.');
     const rows = await queryAll({ IndexName: 'GSI1', KeyConditionExpression: 'GSI1PK = :pk', ExpressionAttributeValues: { ':pk': `CALLUSER#${me.email}` } });
     for (const r of rows) await db.del(`CALL#${r.callId}`, `USER#${me.email}`);
     return { deleted: rows.length };

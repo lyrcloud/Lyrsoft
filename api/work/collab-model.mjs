@@ -172,4 +172,3 @@ export const canDeleteMessage = (m, email, role) => !m.deletedAt && (isSuperAdmi
 export const canDeleteConversation = (meta, email, role) =>
   isSuperAdmin(role) || (role === 'admin' && meta?.type === 'group' && meta.createdBy === email);
 export const canDeleteMeeting = (meeting, email, role) => isSuperAdmin(role) || (role === 'admin' && meeting?.hostEmail === email);
-export const canClearCallHistory = (role) => isSuperAdmin(role) || role === 'admin';

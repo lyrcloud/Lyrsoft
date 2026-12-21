@@ -778,7 +778,7 @@ function convRow(c) {
   const avatar = icon ? `<span class="avatar lc-av group" aria-hidden="true">${icon}</span>` : visitorSide ? officialAvatar(name, c.official) : `${avatarHtml({ name }, 'avatar lc-av')}${c.official ? officialCorner(c.official) : ''}`;
   const active = c.type === 'dm' && c.activeAt && Date.now() - Date.parse(c.activeAt) < 2 * 60_000;
   const current = S.route.conv === c.id;
-  return `<a class="lc-row${c.unread ? ' unread' : ''}${current ? ' current' : ''}" href="#/chat/${encodeURIComponent(c.id)}">
+  return `<a class="lc-row${c.unread ? ' unread' : ''}${current ? ' current' : ''}" href="#/chat/${encodeURIComponent(c.id)}" data-conv-row="${esc(c.id)}">
     <span class="lc-av-wrap">${avatar}${active ? '<i class="lc-online" title="Active now"></i>' : ''}</span>
     <span class="lc-row-main"><b>${esc(name)}${visitorSide ? VERIFIED : ''}</b><small>${c.request === 'outgoing' && !c.official ? '⏳ Request sent · ' : ''}${c.blocked ? '🚫 Blocked · ' : ''}${esc(c.lastSnippet || (c.type === 'ws' ? 'Team channel' : 'No messages yet'))}</small></span>
     <span class="lc-row-side"><small>${esc(timeOf(c.lastMessageAt))}</small><span class="lc-row-flags">${c.muted ? '<i class="lc-flag" title="Muted" aria-label="Muted">🔕</i>' : ''}${c.pinned ? '<i class="lc-flag" title="Pinned" aria-label="Pinned">📌</i>' : ''}${c.unread ? `<i class="lc-dot${c.muted ? ' soft' : ''}" aria-label="Unread"></i>` : ''}</span></span>
@@ -1275,8 +1275,7 @@ function newGroupHtml() {
 function callsHtml() {
   const rows = S.calls;
   const role = S.me?.globalRole;
-  const admin = role === 'admin' || role === 'superadmin';
-  return `${sideHead('Calls', admin && rows?.length ? '<button class="btn small ghost" data-act="calls-clear" title="Clear your call history">Clear</button>' : '')}
+  return `${sideHead('Calls', rows?.length ? '<button class="btn small ghost" data-act="calls-clear" title="Clear your call history">Clear</button>' : '')}
     <div class="lc-list">${rows === null ? '<p class="loading">Loading…</p>' : rows.map((c) => {
       const arrow = c.direction === 'outgoing' ? '↗' : '↙';
       const what = c.missed ? 'Missed' : c.declined ? 'Declined' : c.direction === 'outgoing' ? 'Outgoing' : 'Incoming';
@@ -1285,7 +1284,7 @@ function callsHtml() {
         <span class="lc-row-main"><b>${esc(c.title)}</b><small>${arrow} ${what} ${c.video ? 'video' : 'voice'} · ${esc(timeOf(c.startedAt))}${c.durationSec ? ` · ${durationText(c.durationSec)}` : ''}</small></span></a>
         <button class="lc-icon" data-act="call" data-conv="${esc(c.conv)}" data-video="0" aria-label="Voice call">${icon('phone')}</button>
         <button class="lc-icon" data-act="call" data-conv="${esc(c.conv)}" data-video="1" aria-label="Video call">${icon('video')}</button>
-        ${admin ? `<button class="lc-icon" data-act="call-delete" data-id="${esc(c.id)}" aria-label="Remove from call history" title="Remove from my history">${icon('trash')}</button>` : ''}
+        <button class="lc-icon" data-act="call-delete" data-id="${esc(c.id)}" aria-label="Remove from call history" title="Remove from my history">${icon('trash')}</button>
         ${role === 'superadmin' ? `<button class="lc-icon" data-act="call-delete" data-id="${esc(c.id)}" data-everyone="1" aria-label="Delete for everyone" title="Delete for everyone">${icon('ban')}</button>` : ''}
       </div>`;
     }).join('') || '<div class="lc-empty"><p>No calls yet. Open a chat and tap the phone or camera button.</p></div>'}</div>`;
@@ -1373,6 +1372,7 @@ function convHeadHtml(id) {
         <button data-act="conv-pref" data-pref="archived" data-conv="${esc(id)}">${c.archived ? '🗄 Unarchive' : '🗄 Archive chat'}</button>
         <a href="#/starred">★ Starred messages</a>
         ${c.type === 'group' ? `<button data-act="group-leave" data-conv="${esc(id)}">🚪 Leave group</button>` : ''}
+        <button class="danger" data-act="conv-clear" data-conv="${esc(id)}">🗑 Delete chat for me</button>
         ${c.canDelete ? `<button class="danger" data-act="conv-delete" data-conv="${esc(id)}">🗑 ${c.type === 'ws' ? 'Clear history' : 'Delete for everyone'}</button>` : ''}
         <a href="/app/#/chat/${encodeURIComponent(id)}" target="_blank" rel="noopener">Open in Lyrsoft Work</a>
       </div>`
@@ -1840,6 +1840,23 @@ const actions = {
       toast(error.message);
     }
   },
+  // Only for me: the chat and its messages so far disappear from my Lyr Chat; others keep theirs.
+  'conv-clear': async (t) => {
+    const conv = t.dataset.conv;
+    S.menu = false;
+    if (!confirm(`Delete this chat for you? Its messages so far disappear from your Lyr Chat; ${conv.startsWith('ws.') ? 'the team' : 'the others'} keep theirs. It comes back if someone writes again.`)) return renderMain();
+    try {
+      await api('PATCH', `/chat/${encodeURIComponent(conv)}/prefs`, { cleared: true });
+      views.delete(conv);
+      await refreshList();
+      toast('Chat deleted');
+      if (S.route.conv === conv) go('#/');
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+  // Long press on a chat in the list: its options in a sheet.
+  'conv-sheet': (t) => chatSheet(t.dataset.conv),
   'conv-delete': async (t) => {
     const conv = t.dataset.conv;
     S.menu = false;
@@ -1854,7 +1871,7 @@ const actions = {
       toast(error.message);
     }
   },
-  // Call history: admins remove calls from their list; the super admin can delete a call for everyone.
+  // Call history: anyone removes calls from their own list; the super admin can delete a call for everyone.
   'call-delete': async (t) => {
     const everyone = t.dataset.everyone === '1';
     if (everyone && !confirm('Delete this call for everyone who was on it?')) return;
@@ -1964,6 +1981,72 @@ function pickDialog(title, choices) {
     });
     node.showModal();
   });
+}
+
+// The options of one chat, for a long press on it in the list (phones have no right click or hover).
+function chatSheet(conv) {
+  const c = convInfo(conv);
+  const node = document.createElement('dialog');
+  node.className = 'dialog lc-dialog';
+  const b = (act, label, extra = '', cls = '') => `<button type="button"${cls ? ` class="${cls}"` : ''} data-act="${act}" data-conv="${esc(conv)}"${extra}>${label}</button>`;
+  node.innerHTML = `<div class="lc-sheet"><h2>${esc(c.title)}</h2>
+    ${b('conv-mute', c.muted ? '🔔 Unmute' : '🔕 Mute notifications')}
+    ${b('conv-pref', c.pinned ? '📌 Unpin chat' : '📌 Pin chat', ' data-pref="pinned"')}
+    ${b('conv-pref', c.archived ? '🗄 Unarchive' : '🗄 Archive chat', ' data-pref="archived"')}
+    ${c.type === 'group' ? b('group-leave', '🚪 Leave group') : ''}
+    ${b('conv-clear', '🗑 Delete chat for me', '', 'danger')}
+    ${c.canDelete ? b('conv-delete', `🗑 ${c.type === 'ws' ? 'Clear history' : 'Delete for everyone'}`, '', 'danger') : ''}
+    <button type="button" data-close>Cancel</button></div>`;
+  document.body.append(node);
+  node.addEventListener('close', () => node.remove());
+  // A choice runs through the normal click handler below; the sheet just closes.
+  node.addEventListener('click', (e) => (e.target === node || e.target.closest('button')) && setTimeout(() => node.open && node.close()));
+  node.showModal();
+}
+
+// Long press (touch): a message opens its ⋯ menu, a chat its options, a contact the edit dialog, a call
+// "remove from history". The tap that ends the press is swallowed so it doesn't also open the row.
+{
+  let timer = 0;
+  let start = null;
+  let swallow = false;
+  const cancel = () => {
+    clearTimeout(timer);
+    start = null;
+  };
+  const targetOf = (el) => {
+    const msg = el.closest('.chat-msg');
+    if (msg) return msg.querySelector('.cv-more');
+    const row = el.closest('[data-conv-row]');
+    if (row) return { click: () => actions['conv-sheet']({ dataset: { conv: row.dataset.convRow } }) };
+    const contact = el.closest('.lc-contact');
+    if (contact) return contact.querySelector('[data-act="edit-contact"]');
+    const call = el.closest('.lc-call');
+    if (call) return call.querySelector('[data-act="call-delete"]:not([data-everyone])');
+    return null;
+  };
+  addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    const target = targetOf(e.target);
+    if (!target) return;
+    start = { x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => {
+      start = null;
+      swallow = true;
+      setTimeout(() => (swallow = false), 800);
+      navigator.vibrate?.(15);
+      target.click();
+    }, 500);
+  });
+  addEventListener('pointermove', (e) => start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10 && cancel());
+  for (const type of ['pointerup', 'pointercancel', 'scroll']) addEventListener(type, cancel, true);
+  addEventListener('click', (e) => {
+    if (!swallow) return;
+    swallow = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  addEventListener('contextmenu', (e) => targetOf(e.target) && e.preventDefault());
 }
 
 document.addEventListener('click', (event) => {

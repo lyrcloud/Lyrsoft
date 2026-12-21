@@ -202,7 +202,7 @@ test('push: phone apps get FCM, browsers Web Push; gone app tokens are removed',
 
 // ------------------------------------------------------------------ groups, pins, polls, prefs
 import {
-  canAddToGroup, canEditGroupInfo, canSendInGroup, cleanPoll, cleanPrefs, cleanSettings, groupAdmins, isGroupAdmin, isMuted,
+  canAddToGroup, canEditGroupInfo, canSendInGroup, cleanPoll, cleanPrefs, clearedForMe, cleanSettings, groupAdmins, isGroupAdmin, isMuted,
   pollOut, setAdmin, togglePin, votePoll, withoutMember,
 } from './lyrchat-model.mjs';
 
@@ -262,6 +262,18 @@ test('chat prefs: mute for a while, archive, pin', () => {
   assert.equal(isMuted(cleanPrefs({ muted: 'always' }), now), true);
   assert.deepEqual(cleanPrefs({ archived: true }, p, now), { ...p, archived: true });
   assert.throws(() => cleanPrefs({ muted: 'forever-ish' }), /Mute/);
+});
+
+test('delete chat for me: hides it until a newer message, unpins and unarchives it', () => {
+  const now = Date.parse('2026-12-21T10:00:00Z');
+  const p = cleanPrefs({ cleared: true }, { pinned: true, archived: true, muted: 'always' }, now);
+  assert.equal(p.clearedAt, '2026-12-21T10:00:00.000Z');
+  assert.deepEqual([p.pinned, p.archived, p.muted], [false, false, 'always']);
+  assert.equal(clearedForMe(p, '2026-12-21T09:59:00.000Z'), true);
+  assert.equal(clearedForMe(p, null), true);
+  assert.equal(clearedForMe(p, '2026-12-21T10:01:00.000Z'), false);
+  assert.equal(clearedForMe({}, null), false);
+  assert.equal(cleanPrefs({ pinned: true }, p, now).clearedAt, p.clearedAt);
 });
 
 test('official accounts: one per project, matched by site name, Lyrsoft by default', async () => {

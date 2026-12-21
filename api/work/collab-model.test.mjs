@@ -109,7 +109,7 @@ test('phone numbers find verified Lyrsoft accounts only, and only unambiguously'
 });
 
 test('who may edit and delete messages, groups, meetings and calls', async () => {
-  const { canClearCallHistory, canDeleteConversation, canDeleteMeeting, canDeleteMessage, canEditMessage } = await import('./collab-model.mjs');
+  const { canDeleteConversation, canDeleteMeeting, canDeleteMessage, canEditMessage } = await import('./collab-model.mjs');
   const mine = { authorEmail: 'a@x.com', kind: 'text' };
   const theirs = { authorEmail: 'b@x.com', kind: 'text' };
   const notice = { authorEmail: 'b@x.com', kind: 'system' };
@@ -127,5 +127,4 @@ test('who may edit and delete messages, groups, meetings and calls', async () =>
   assert.equal(canDeleteConversation({ type: 'dm' }, 'z@x.com', 'superadmin'), true);
   assert.equal(canDeleteMeeting({ hostEmail: 'a@x.com' }, 'a@x.com', 'admin'), true);
   assert.equal(canDeleteMeeting({ hostEmail: 'a@x.com' }, 'a@x.com', 'user'), false);
-  assert.deepEqual(['user', 'admin', 'superadmin'].map(canClearCallHistory), [false, true, true]);
 });

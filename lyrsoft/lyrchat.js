@@ -1412,7 +1412,7 @@ function deleteAccountDialog() {
   node.innerHTML = `<form class="lc-add-contact"><h2>Delete your account?</h2>
     <p>This permanently deletes <b>${esc(S.me.email)}</b> from every Lyr app. It can’t be undone.</p>
     <p class="muted">If you have money in Lyrpay or paid plans, withdraw or cancel them first. If you own a Lyrsoft Work workspace with other people, make someone else the owner first.</p>
-    <label>Type <b>DELETE</b> to confirm<input name="confirm" autocomplete="off" autocapitalize="characters" /></label>
+    <label><span>Type <b>DELETE</b> to confirm</span><input name="confirm" autocomplete="off" autocapitalize="characters" /></label>
     <p class="lc-form-error" role="alert" hidden></p>
     <div class="row end"><button type="button" class="btn" data-close>Cancel</button><button class="btn danger" disabled>Delete account</button></div></form>`;
   document.body.append(node);
@@ -2189,10 +2189,11 @@ function chatSheet(conv) {
     start = { x: e.clientX, y: e.clientY };
     timer = setTimeout(() => {
       start = null;
+      navigator.vibrate?.(15);
+      // Click first: once `swallow` is set, the click listener below would eat this click too.
+      target.click();
       swallow = true;
       setTimeout(() => (swallow = false), 800);
-      navigator.vibrate?.(15);
-      target.click();
     }, 500);
   });
   addEventListener('pointermove', (e) => start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10 && cancel());
@@ -2280,7 +2281,8 @@ document.addEventListener('submit', async (event) => {
   }
 });
 
-window.addEventListener('hashchange', route);
+// Not before sign-in: the sign-in screen stays put (e.g. Android back changing the hash), start() routes.
+window.addEventListener('hashchange', () => S.me && route());
 showAndroidAppBar({ top: true });
 ripples();
 window.addEventListener('beforeinstallprompt', (event) => {

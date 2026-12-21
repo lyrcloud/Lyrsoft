@@ -1344,3 +1344,34 @@ body.lyrchat {
     user-select: none;
   }
 }
+
+/* Settings → Accounts */
+.lc-accounts {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.lc-accounts li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lc-accounts .lc-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.lc-accounts small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lc-signin-accounts {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}

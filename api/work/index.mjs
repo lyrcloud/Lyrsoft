@@ -528,6 +528,34 @@ route('DELETE', '/me/phone', async (me) => ({
   profile: selfProfile(await saveProfile(me, {}, ['phone', 'phoneVerified', 'phoneVerifiedAt', 'phonePending']), me.globalRole),
 }));
 
+// Deleting my account (Lyr Chat → Settings → Delete account), step 1 of 2: Lyrsoft's own data. The app
+// then calls the Lyrcloud account API's DELETE /me, which deletes the sign-in for every Lyr app.
+// Workspaces: I leave the ones I'm in; one I own alone is deleted; one I own with others must be handed
+// over or deleted first, so nothing is removed until that's sorted.
+route('POST', '/me/delete', async (me, _p, body) => {
+  if (body?.confirm !== 'DELETE') throw new HttpError(400, 'Type DELETE to confirm.');
+  if (me.globalRole === 'superadmin') throw new HttpError(400, 'The super admin’s account can’t be deleted.');
+  const spaces = await queryAll({ IndexName: 'GSI1', KeyConditionExpression: 'GSI1PK = :pk', ExpressionAttributeValues: { ':pk': `USER#${me.email}` } });
+  const owned = [];
+  for (const m of spaces.filter((s) => s.role === 'owner')) {
+    const members = await queryAll({ KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)', ExpressionAttributeValues: { ':pk': `WS#${m.wsId}`, ':sk': 'MEMBER#' } });
+    owned.push({ ...m, others: members.filter((x) => x.email !== me.email).length });
+  }
+  const shared = owned.filter((w) => w.others);
+  if (shared.length) {
+    throw new HttpError(409, `You own ${shared.map((w) => `“${w.wsName}”`).join(', ')} in Lyrsoft Work with other people. Make someone else the owner or delete ${shared.length === 1 ? 'it' : 'them'} first.`);
+  }
+  for (const w of owned) await deleteWorkspaceData(w.wsId);
+  for (const m of spaces.filter((s) => s.role !== 'owner')) await del(`WS#${m.wsId}`, `MEMBER#${me.email}`);
+  const chat = await collab.forgetChatUser(me);
+  const contacts = await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `CONTACTS#${me.userId}` } });
+  const conns = await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `CONN#${me.email}` } });
+  await deleteKeys([...contacts, ...conns].map(({ PK, SK }) => ({ PK, SK })));
+  await del(profileKey(me.userId).PK, 'META');
+  identityCache.clear();
+  return { deleted: true, workspaces: owned.length, chats: chat.chats, contacts: contacts.length };
+});
+
 // ------------------------------------------------------------------ admin console
 
 const requireStaff = (me) => {
@@ -698,6 +726,10 @@ route('PATCH', '/workspaces/{ws}', async (me, { ws }, body) => {
 
 route('DELETE', '/workspaces/{ws}', async (me, { ws }) => {
   await openWorkspace(me, ws, 'deleteWorkspace');
+  return deleteWorkspaceData(ws);
+});
+
+async function deleteWorkspaceData(ws) {
   const rows = await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `WS#${ws}` } });
   for (const board of rows.filter((r) => r.SK.startsWith('BOARD#'))) await deleteBoardData(board.boardId);
   await deleteKeys(rows.map(({ PK, SK }) => ({ PK, SK })));
@@ -706,7 +738,7 @@ route('DELETE', '/workspaces/{ws}', async (me, { ws }) => {
   await deleteKeys(chat.map(({ PK, SK }) => ({ PK, SK })));
   await deleteMarketingData(ws);
   return { deleted: true };
-});
+}
 
 // Adds someone to a workspace by email (owners and admins). Also used to add a contact found by phone.
 async function addWorkspaceMember(me, ws, rawEmail, newRole = 'member') {

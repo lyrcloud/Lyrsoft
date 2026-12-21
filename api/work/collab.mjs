@@ -1589,7 +1589,32 @@ export function registerCollabRoutes(route, { db, HttpError, openWorkspace, isSt
     return { body: m.poll ? `📊 ${m.poll.question}\n${m.poll.options.map((o) => `• ${o}`).join('\n')}` : m.body || '', authorName: m.authorEmail === me.email ? '' : shownName(meta, m.authorEmail, m.authorName || ''), files: (m.attachments || []).map((a) => ({ name: a.name })) };
   }
 
-  return { publicCall, postInto, attachmentOf, chatTargets, messageFor };
+  // Deleting an account (POST /me/delete in index.mjs): leaves every group (handing admin over like
+  // "Leave group"), drops my DM memberships, read marks, chat settings, stars, blocks, presence, phone
+  // and browser push, call history and contact matches. Messages I sent stay in the others' chats,
+  // as in any messaging app.
+  async function forgetChatUser(me) {
+    const chats = await queryAll({ IndexName: 'GSI1', KeyConditionExpression: 'GSI1PK = :pk', ExpressionAttributeValues: { ':pk': `CHATUSER#${me.email}` } });
+    for (const row of chats) {
+      const meta = await get(`CHAT#${row.conv}`, 'META');
+      if (meta?.type === 'group' && meta.members?.includes(me.email)) {
+        const next = withoutMember(meta, me.email);
+        if (next.members.length) await notice(me, row.conv, next, `${me.name || me.email} left the group`);
+        await put({ ...(await get(`CHAT#${row.conv}`, 'META')), members: next.members, admins: next.admins });
+      }
+      await db.del(`CHAT#${row.conv}`, `MEMBER#${me.email}`);
+    }
+    for (const prefix of ['CHATREAD', 'CHATPREF', 'STAR', 'BLOCK', 'PRESENCE', 'PUSH']) {
+      const rows = await queryAll({ KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': `${prefix}#${me.email}` } });
+      for (const r of rows) await db.del(r.PK, r.SK);
+    }
+    const calls = await queryAll({ IndexName: 'GSI1', KeyConditionExpression: 'GSI1PK = :pk', ExpressionAttributeValues: { ':pk': `CALLUSER#${me.email}` } });
+    for (const r of calls) await db.del(`CALL#${r.callId}`, `USER#${me.email}`);
+    await db.del(`CHATBOOK#${me.userId}`, 'META');
+    return { chats: chats.length, calls: calls.length };
+  }
+
+  return { publicCall, postInto, attachmentOf, chatTargets, messageFor, forgetChatUser };
 }
 
 export { channelId, validTimeZone };

@@ -80,6 +80,65 @@ function keepTokens() {
     const tokens = sessionStorage.getItem(TOKENS_KEY);
     if (tokens) localStorage.setItem(KEEP_KEY, tokens);
   } catch {}
+  rememberAccount();
+}
+
+// Several accounts on one device (Settings → Accounts), like Gmail: each signed-in account's tokens
+// are kept here, and switching swaps them in. Only the account in use gets notifications.
+const ACCOUNTS_KEY = 'lyrchat.accounts';
+const ACCOUNTS_MAX = 5;
+function savedAccounts() {
+  try {
+    const list = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((a) => a?.email && a.tokens) : [];
+  } catch {
+    return [];
+  }
+}
+function saveAccounts(list) {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list.slice(0, ACCOUNTS_MAX)));
+  } catch {}
+}
+function rememberAccount() {
+  let tokens = null;
+  try {
+    tokens = sessionStorage.getItem(TOKENS_KEY);
+  } catch {}
+  const email = S.me?.email;
+  if (!email || !tokens) return;
+  const entry = { email, name: S.me.profile?.name || S.me.name || '', tokens };
+  const list = savedAccounts();
+  const i = list.findIndex((a) => a.email === email);
+  if (i >= 0) list[i] = entry;
+  else list.push(entry);
+  saveAccounts(list);
+}
+const forgetAccount = (email) => saveAccounts(savedAccounts().filter((a) => a.email !== email));
+// Leaves the current account (its notifications stop on this device) without forgetting it.
+async function leaveCurrentAccount() {
+  rememberAccount();
+  if (S.me) await disablePush(true).catch(() => {});
+  clearTokens();
+  try {
+    localStorage.removeItem(KEEP_KEY);
+  } catch {}
+}
+async function switchAccount(email) {
+  const target = savedAccounts().find((a) => a.email === email);
+  if (!target) return toast('That account isn’t on this device any more.');
+  if (S.me?.email === email) return;
+  await leaveCurrentAccount();
+  sessionStorage.setItem(TOKENS_KEY, target.tokens);
+  try {
+    localStorage.setItem(KEEP_KEY, target.tokens);
+  } catch {}
+  location.replace('/chat/');
+}
+async function addAccount() {
+  if (savedAccounts().length >= ACCOUNTS_MAX) return toast(`Up to ${ACCOUNTS_MAX} accounts. Remove one first.`);
+  await leaveCurrentAccount();
+  location.replace('/chat/');
 }
 
 async function api(method, path, body) {
@@ -686,7 +745,7 @@ async function enablePush(ask) {
   }
 }
 
-async function disablePush() {
+async function disablePush(quiet = false) {
   if (Native) {
     if (nativeToken) await api('POST', '/push/unsubscribe', { token: nativeToken }).catch(() => {});
     await Native.PushNotifications?.unregister?.().catch(() => {});
@@ -700,7 +759,7 @@ async function disablePush() {
     await sub.unsubscribe().catch(() => {});
   }
   S.push = 'off';
-  toast('Notifications are off for this device.');
+  if (!quiet) toast('Notifications are off for this device.');
 }
 
 // ------------------------------------------------------------------ rendering
@@ -1326,7 +1385,80 @@ function settingsHtml() {
         <p><a href="/app/#/contacts" target="_blank" rel="noopener">📇 Contacts</a> · <a href="/app/#/meetings" target="_blank" rel="noopener">📅 Scheduled meetings</a> · <a href="/app/" target="_blank" rel="noopener">Lyrsoft Work</a></p>
         <button class="btn small ghost danger" data-act="sign-out">Sign out</button>
       </section>
+      ${accountsCardHtml()}
+      <section class="lc-card"><h2>Delete account</h2>
+        <p class="muted">Deletes your Lyr account for good: you can’t sign in to Lyr Chat, Lyrsoft, Lyrcloud, Lyrtrip, Lyrpay or Lyrshop with it any more. Your contacts, chat list, call history and verified number are erased and you leave your groups. Messages you sent stay in other people’s chats.</p>
+        <button class="btn small danger" data-act="delete-account">Delete my account…</button>
+      </section>
     </div>`;
+}
+
+function accountsCardHtml() {
+  const list = savedAccounts();
+  const me = S.me.email;
+  const rows = [{ email: me, name: S.me.profile?.name || S.me.name || '' }, ...list.filter((a) => a.email !== me)];
+  return `<section class="lc-card"><h2>Accounts</h2>
+    <ul class="lc-accounts">${rows.map((a) => `<li>${avatarHtml({ name: a.name || a.email, email: a.email }, 'avatar lc-av')}<span class="lc-row-main"><b>${esc(a.name || a.email)}</b><small>${esc(a.email)}</small></span>
+      ${a.email === me ? '<span class="lc-admin-tag">In use</span>' : `<button class="btn small primary" data-act="switch-account" data-email="${esc(a.email)}">Switch</button><button class="lc-icon" data-act="forget-account" data-email="${esc(a.email)}" title="Remove from this device" aria-label="Remove ${esc(a.email)} from this device">${icon('close')}</button>`}</li>`).join('')}</ul>
+    ${rows.length < ACCOUNTS_MAX ? '<button class="btn small" data-act="add-account">＋ Add account</button>' : ''}
+    <p class="muted small">Switch between accounts without signing out. Notifications come for the account in use.</p>
+  </section>`;
+}
+
+// Two steps: Lyrsoft erases its data (work API), then Lyrcloud deletes the sign-in (account API).
+function deleteAccountDialog() {
+  const node = document.createElement('dialog');
+  node.className = 'dialog lc-dialog';
+  node.innerHTML = `<form class="lc-add-contact"><h2>Delete your account?</h2>
+    <p>This permanently deletes <b>${esc(S.me.email)}</b> from every Lyr app. It can’t be undone.</p>
+    <p class="muted">If you have money in Lyrpay or paid plans, withdraw or cancel them first. If you own a Lyrsoft Work workspace with other people, make someone else the owner first.</p>
+    <label>Type <b>DELETE</b> to confirm<input name="confirm" autocomplete="off" autocapitalize="characters" /></label>
+    <p class="lc-form-error" role="alert" hidden></p>
+    <div class="row end"><button type="button" class="btn" data-close>Cancel</button><button class="btn danger" disabled>Delete account</button></div></form>`;
+  document.body.append(node);
+  const form = node.querySelector('form');
+  const input = form.querySelector('input');
+  const go = form.querySelector('button.danger');
+  const error = node.querySelector('.lc-form-error');
+  input.addEventListener('input', () => (go.disabled = input.value.trim() !== 'DELETE'));
+  node.addEventListener('close', () => node.remove());
+  node.querySelector('[data-close]').addEventListener('click', () => node.close());
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (input.value.trim() !== 'DELETE') return;
+    go.disabled = true;
+    go.textContent = 'Deleting…';
+    error.hidden = true;
+    try {
+      await disablePush(true).catch(() => {});
+      await api('POST', '/me/delete', { confirm: 'DELETE' });
+      const response = await authFetch('/me', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: 'DELETE' }) });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Couldn’t delete your sign-in. Try again.');
+      const email = S.me.email;
+      forgetAccount(email);
+      clearTokens();
+      try {
+        localStorage.removeItem(KEEP_KEY);
+      } catch {}
+      alert('Your account has been deleted.');
+      // Another account on this device carries on; otherwise back to sign-in.
+      const next = savedAccounts()[0];
+      if (next) {
+        sessionStorage.setItem(TOKENS_KEY, next.tokens);
+        try {
+          localStorage.setItem(KEEP_KEY, next.tokens);
+        } catch {}
+      }
+      location.replace('/chat/');
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      go.disabled = false;
+      go.textContent = 'Delete account';
+    }
+  });
+  node.showModal();
+  setTimeout(() => input.focus());
 }
 
 // ---------------------------------------------------------------- the open conversation
@@ -1713,10 +1845,19 @@ const actions = {
   },
   'sign-out': async () => {
     if (!confirm('Sign out of Lyr Chat on this device?')) return;
-    await disablePush().catch(() => {});
+    await disablePush(true).catch(() => {});
+    forgetAccount(S.me.email);
     try {
       localStorage.removeItem(KEEP_KEY);
     } catch {}
+    // Another account on this device: carry on with it instead of the sign-in page.
+    const next = savedAccounts()[0];
+    if (next) {
+      clearTokens();
+      sessionStorage.setItem(TOKENS_KEY, next.tokens);
+      localStorage.setItem(KEEP_KEY, next.tokens);
+      return location.replace('/chat/');
+    }
     // In the phone app, signing out just forgets this device's session.
     if (Native) {
       clearTokens();
@@ -1724,6 +1865,14 @@ const actions = {
     }
     logout();
   },
+  'add-account': () => addAccount(),
+  'switch-account': (t) => switchAccount(t.dataset.email),
+  'forget-account': (t) => {
+    if (!confirm(`Remove ${t.dataset.email} from this device? You can add it again by signing in.`)) return;
+    forgetAccount(t.dataset.email);
+    renderSide();
+  },
+  'delete-account': () => deleteAccountDialog(),
   dm: (t) => openDm(t.dataset.to),
   'chat-contact': async (t) => {
     try {
@@ -2176,6 +2325,11 @@ function signInScreen() {
   const intro = document.createElement('div');
   intro.className = 'lc-signin-intro';
   intro.innerHTML = '<img src="/brand/lyrsoft-mark.svg" alt="" width="56" height="56" /><h1>Lyr Chat</h1><p>Free messages, voice and video calls with anyone on Lyrsoft.</p>';
+  // Adding an account: the ones already on this device are a tap away.
+  const saved = savedAccounts();
+  if (saved.length) {
+    intro.insertAdjacentHTML('beforeend', `<div class="lc-signin-accounts"><p class="muted small">Adding another account. Google may pick the account you’re already signed in to: choose <b>Use another account</b> there, or sign in with email.</p>${saved.map((a) => `<button type="button" class="btn small" data-act="switch-account" data-email="${esc(a.email)}">↩ Back to ${esc(a.email)}</button>`).join('')}</div>`);
+  }
   screen.prepend(intro);
 }
 

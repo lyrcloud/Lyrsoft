@@ -983,6 +983,7 @@ function contactRow(c) {
     ${m
       ? `<button class="lc-icon" data-act="call-contact" data-id="${esc(c.id)}" data-video="0" aria-label="Voice call ${esc(c.name)}">${icon('phone')}</button><button class="lc-icon" data-act="call-contact" data-id="${esc(c.id)}" data-video="1" aria-label="Video call ${esc(c.name)}">${icon('video')}</button>`
       : `<button class="btn small" data-act="invite-contact" data-id="${esc(c.id)}">Invite</button>`}
+    <button class="lc-icon" data-act="edit-contact" data-id="${esc(c.id)}" title="Edit or delete" aria-label="Edit or delete ${esc(c.name)}">${icon('edit')}</button>
   </div>`;
 }
 
@@ -1063,16 +1064,23 @@ const sameNumber = (a, b) => {
   return x.length >= 6 && x === digits(asciiDigits(b)).slice(-9);
 };
 
-function addContactDialog({ name = '', phone = '', email = '' } = {}) {
+// Given an existing contact it edits it instead (its first mobile number and email; any others it has
+// are kept) and offers Delete.
+function addContactDialog({ name = '', phone = '', email = '', contact: editing = null } = {}) {
+  if (editing) {
+    name = editing.name;
+    phone = editing.phones[0]?.value || '';
+    email = editing.emails[0]?.value || '';
+  }
   const node = document.createElement('dialog');
   node.className = 'dialog lc-dialog';
-  node.innerHTML = `<form class="lc-add-contact"><h2>New contact</h2>
+  node.innerHTML = `<form class="lc-add-contact"><h2>${editing ? 'Edit contact' : 'New contact'}</h2>
     <label>Name<input name="name" maxlength="200" autocomplete="off" value="${esc(name)}" placeholder="Their name" /></label>
     <label>Mobile number<input name="phone" type="tel" inputmode="tel" autocomplete="off" value="${esc(phone)}" placeholder="01712-345678 or +880 1712-345678" /></label>
     <label>Email <small class="muted">(optional)</small><input name="email" type="text" inputmode="email" autocomplete="off" value="${esc(email)}" placeholder="name@example.com" /></label>
     <p class="lc-form-error" role="alert" hidden></p>
     <p class="lc-note">Saved to your own Lyrsoft Contacts. Only you can see them.</p>
-    <div class="row end"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div></form>`;
+    <div class="row end">${editing ? '<button type="button" class="btn danger" data-delete style="margin-right:auto">Delete</button>' : ''}<button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div></form>`;
   document.body.append(node);
   const form = node.querySelector('form');
   const error = node.querySelector('.lc-form-error');
@@ -1082,6 +1090,22 @@ function addContactDialog({ name = '', phone = '', email = '' } = {}) {
   };
   node.addEventListener('close', () => node.remove());
   node.querySelector('[data-close]').addEventListener('click', () => node.close());
+  node.querySelector('[data-delete]')?.addEventListener('click', async (event) => {
+    if (!confirm(`Delete ${editing.name || 'this contact'} from your contacts?`)) return;
+    event.target.disabled = true;
+    try {
+      await api('DELETE', `/contacts/${encodeURIComponent(editing.id)}`);
+      node.close();
+      toast(`Deleted ${editing.name || 'contact'}`);
+      S.book = (S.book || []).filter((c) => c.id !== editing.id);
+      S.matches.delete(editing.id);
+      if (['contacts', 'new'].includes(S.route.view)) renderSide();
+      else patchList();
+    } catch (err) {
+      fail(err.message);
+      event.target.disabled = false;
+    }
+  });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     error.hidden = true;
@@ -1091,15 +1115,19 @@ function addContactDialog({ name = '', phone = '', email = '' } = {}) {
     const e = String(data.get('email')).trim();
     if (!n && !p && !e) return fail('Type a name and a mobile number.');
     if (p && digits(asciiDigits(p)).length < 3) return fail('Type the mobile number with digits, like 01712-345678.');
-    const already = p && (S.book || []).find((c) => c.phones.some((x) => sameNumber(x.value, p)));
+    const already = p && (S.book || []).find((c) => c.id !== editing?.id && c.phones.some((x) => sameNumber(x.value, p)));
     if (already) return fail(`${already.name} already has this number in your contacts.`);
     const button = form.querySelector('button.primary');
     button.disabled = true;
     try {
-      const { contact } = await api('POST', '/contacts', { contact: { name: n, phones: p ? [{ value: p, label: 'mobile' }] : [], emails: e ? [{ value: e, label: '' }] : [] } });
+      // Editing replaces only the first number/email (the ones shown); the rest stay.
+      const keep = (list, value, label) => (value ? [{ ...(list[0] || { label }), value }] : []).concat(list.slice(1));
+      const { contact } = editing
+        ? await api('PATCH', `/contacts/${encodeURIComponent(editing.id)}`, { name: n, phones: keep(editing.phones, p, 'mobile'), emails: keep(editing.emails, e, '') })
+        : await api('POST', '/contacts', { contact: { name: n, phones: p ? [{ value: p, label: 'mobile' }] : [], emails: e ? [{ value: e, label: '' }] : [] } });
       node.close();
       toast(`Saved ${contact.name}`);
-      S.book = [...(S.book || []), contact].sort((a, b) => a.name.localeCompare(b.name));
+      S.book = [...(S.book || []).filter((c) => c.id !== contact.id), contact].sort((a, b) => a.name.localeCompare(b.name));
       if (S.route.view === 'contacts') renderSide();
       loadBook(true);
     } catch (err) {
@@ -1716,6 +1744,10 @@ const actions = {
   },
   'import-contacts': () => importContactsDialog(),
   'add-contact': (t) => addContactDialog({ phone: t.dataset.phone || '', email: t.dataset.email || '' }),
+  'edit-contact': (t) => {
+    const contact = S.book?.find((x) => x.id === t.dataset.id);
+    if (contact) addContactDialog({ contact });
+  },
   'invite-contact': (t) => {
     const c = S.book?.find((x) => x.id === t.dataset.id);
     if (c) inviteDialog(c);

@@ -1366,14 +1366,14 @@ function convHeadHtml(id) {
   const menu = S.menu
     ? `<div class="lc-menu" role="menu">
         ${c.type === 'dm' ? `${c.blocked ? `<button data-act="unblock" data-conv="${esc(id)}">✅ Unblock</button>` : `<button data-act="block" data-conv="${esc(id)}">🚫 Block</button>`}<button data-act="report" data-conv="${esc(id)}">⚠️ Report and block</button>` : ''}
-        ${c.type === 'group' ? `<button data-act="group-info" data-conv="${esc(id)}">ℹ️ Group info &amp; members</button><button data-act="group-add" data-conv="${esc(id)}">➕ Add people</button>` : ''}
+        ${c.type === 'group' ? `<button data-act="group-info" data-conv="${esc(id)}">ℹ️ Group info &amp; members</button><button data-act="group-add" data-conv="${esc(id)}">➕ Add people</button>${c.isAdmin ? `<button data-act="group-members" data-conv="${esc(id)}">👥 Remove members</button>` : ''}` : ''}
         <button data-act="conv-mute" data-conv="${esc(id)}">${c.muted ? '🔔 Unmute' : '🔕 Mute notifications'}</button>
         <button data-act="conv-pref" data-pref="pinned" data-conv="${esc(id)}">${c.pinned ? '📌 Unpin chat' : '📌 Pin chat'}</button>
         <button data-act="conv-pref" data-pref="archived" data-conv="${esc(id)}">${c.archived ? '🗄 Unarchive' : '🗄 Archive chat'}</button>
         <a href="#/starred">★ Starred messages</a>
         ${c.type === 'group' ? `<button data-act="group-leave" data-conv="${esc(id)}">🚪 Leave group</button>` : ''}
         <button class="danger" data-act="conv-clear" data-conv="${esc(id)}">🗑 Delete chat for me</button>
-        ${c.canDelete ? `<button class="danger" data-act="conv-delete" data-conv="${esc(id)}">🗑 ${c.type === 'ws' ? 'Clear history' : 'Delete for everyone'}</button>` : ''}
+        ${c.canDelete ? `<button class="danger" data-act="conv-delete" data-conv="${esc(id)}">🗑 ${c.type === 'ws' ? 'Clear history' : c.type === 'group' ? 'Delete group for everyone' : 'Delete for everyone'}</button>` : ''}
         <a href="/app/#/chat/${encodeURIComponent(id)}" target="_blank" rel="noopener">Open in Lyrsoft Work</a>
       </div>`
     : '';
@@ -1478,7 +1478,8 @@ function jumpToMessage(v) {
 
 // ---------------------------------------------------------------- group info: members, admins, settings, invite link
 
-async function groupInfoDialog(conv) {
+// { members: true } scrolls to the member list (the "Remove members" shortcut).
+async function groupInfoDialog(conv, { members: toMembers = false } = {}) {
   S.menu = false;
   patchConvHead();
   let v = viewFor(conv);
@@ -1505,6 +1506,7 @@ async function groupInfoDialog(conv) {
       <section><h3>${members.length} members</h3>
         ${c.canAdd ? '<button type="button" class="lc-row lc-ginfo-add" data-g="add"><span class="avatar lc-av group" aria-hidden="true">➕</span><span class="lc-row-main"><b>Add members</b></span></button>' : ''}
         ${c.isAdmin ? '<button type="button" class="lc-row lc-ginfo-add" data-g="link-make"><span class="avatar lc-av group" aria-hidden="true">🔗</span><span class="lc-row-main"><b>Invite via link</b></span></button>' : ''}
+        ${c.isAdmin && members.length > 1 ? '<p class="muted small">Tap Remove next to someone, or long-press them on a phone.</p>' : ''}
         <ul class="lc-ginfo-members">${members.map((e) => {
           const name = e === me ? 'You' : c.names?.[e] || e;
           return `<li>${avatarHtml({ name: c.names?.[e] || e, email: e }, 'avatar lc-av')}<span class="lc-row-main"><b>${esc(name)}</b><small>${esc(e === me ? '' : e)}</small></span>${admins.has(e) ? '<span class="lc-admin-tag">Admin</span>' : ''}
@@ -1521,6 +1523,7 @@ async function groupInfoDialog(conv) {
   node.className = 'dialog lc-dialog lc-ginfo-dialog';
   node.innerHTML = `<div class="lc-ginfo-wrap">${draw()}</div><div class="row end"><button type="button" class="btn" data-g="close">Close</button></div>`;
   document.body.append(node);
+  if (toMembers) setTimeout(() => node.querySelector('.lc-ginfo-members')?.closest('section')?.scrollIntoView({ block: 'start' }));
   const redraw = async () => {
     await v.load().catch(() => {});
     if (v.el) v.render();
@@ -1907,6 +1910,7 @@ const actions = {
   },
   'meet-show-call': () => meetings.showCall(),
   'group-info': (t) => groupInfoDialog(t.dataset.conv),
+  'group-members': (t) => groupInfoDialog(t.dataset.conv, { members: true }),
   'conv-pref': (t) => {
     const c = convInfo(t.dataset.conv);
     const pref = t.dataset.pref;
@@ -1993,9 +1997,11 @@ function chatSheet(conv) {
     ${b('conv-mute', c.muted ? '🔔 Unmute' : '🔕 Mute notifications')}
     ${b('conv-pref', c.pinned ? '📌 Unpin chat' : '📌 Pin chat', ' data-pref="pinned"')}
     ${b('conv-pref', c.archived ? '🗄 Unarchive' : '🗄 Archive chat', ' data-pref="archived"')}
+    ${c.type === 'group' ? b('group-info', 'ℹ️ Group info &amp; members') : ''}
+    ${c.type === 'group' && c.isAdmin ? b('group-members', '👥 Remove members') : ''}
     ${c.type === 'group' ? b('group-leave', '🚪 Leave group') : ''}
     ${b('conv-clear', '🗑 Delete chat for me', '', 'danger')}
-    ${c.canDelete ? b('conv-delete', `🗑 ${c.type === 'ws' ? 'Clear history' : 'Delete for everyone'}`, '', 'danger') : ''}
+    ${c.canDelete ? b('conv-delete', `🗑 ${c.type === 'ws' ? 'Clear history' : c.type === 'group' ? 'Delete group for everyone' : 'Delete for everyone'}`, '', 'danger') : ''}
     <button type="button" data-close>Cancel</button></div>`;
   document.body.append(node);
   node.addEventListener('close', () => node.remove());
@@ -2019,6 +2025,8 @@ function chatSheet(conv) {
     if (msg) return msg.querySelector('.cv-more');
     const row = el.closest('[data-conv-row]');
     if (row) return { click: () => actions['conv-sheet']({ dataset: { conv: row.dataset.convRow } }) };
+    const member = el.closest('.lc-ginfo-members li');
+    if (member) return member.querySelector('[data-g="remove"]');
     const contact = el.closest('.lc-contact');
     if (contact) return contact.querySelector('[data-act="edit-contact"]');
     const call = el.closest('.lc-call');

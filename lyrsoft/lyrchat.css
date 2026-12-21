@@ -1337,7 +1337,8 @@ body.lyrchat {
 /* Long press opens options on phones, so it shouldn't also select text or pop the link preview. */
 @media (hover: none) {
   .lc-row,
-  .chat-msg {
+  .chat-msg,
+  .lc-ginfo-members li {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;

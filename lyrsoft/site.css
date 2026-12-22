@@ -230,6 +230,12 @@ img { max-width: 100%; }
 .app-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .app-buttons .btn { font-size: 14px; }
 .app-help { font-size: 14px; }
+.lyros-intro { display: grid; grid-template-columns: 1fr 1.15fr; gap: 40px; align-items: center; }
+.lyros-intro img { display: block; width: 100%; height: auto; border-radius: 16px; box-shadow: var(--shadow-lg); }
+.lyros { scroll-margin-top: 56px; }
+.lyros .steps li { align-content: start; }
+.lyros .app-card .small { margin-bottom: 14px; }
+@media (max-width: 820px) { .lyros-intro { grid-template-columns: 1fr; gap: 24px; } }
 @media (max-width: 700px) {
   .app-icon { width: 76px; height: 76px; min-width: 76px; }
 }

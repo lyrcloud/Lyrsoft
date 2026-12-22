@@ -152,6 +152,23 @@ BUCKET="$(output "$SITE_STACK" BucketName)"
 DISTRIBUTION="$(output "$SITE_STACK" DistributionId)"
 CF_DOMAIN="$(output "$SITE_STACK" DistributionDomainName)"
 
+# The Lyr OS images (the "Lyr OS" section on the home page), about 5 GB. SHA256SUMS is only written after the images
+# pass their tests (LyrOS repo), so without it nothing is uploaded. Before the pages, so their links always work; SHA256SUMS goes last, and is skipped when already live.
+LYROS_OUT="${LYROS_DIR:-$HOME/LyrOS}/out"
+LYROS_LIVE="s3://$BUCKET/download/lyros"
+if [ -f "$LYROS_OUT/SHA256SUMS" ]; then
+  if ! cmp -s "$LYROS_OUT/SHA256SUMS" <(aws s3 cp "$LYROS_LIVE/SHA256SUMS" - 2>/dev/null); then
+    (cd "$LYROS_OUT" && sha256sum --check --quiet SHA256SUMS)
+    while read -r _ iso; do
+      aws s3 cp "$LYROS_OUT/$iso" "$LYROS_LIVE/$iso" --cache-control "public,max-age=300" \
+        --content-type "application/octet-stream" --only-show-errors
+    done <"$LYROS_OUT/SHA256SUMS"
+    aws s3 cp "$LYROS_OUT/SHA256SUMS" "$LYROS_LIVE/SHA256SUMS" --cache-control "public,max-age=300" --content-type "text/plain; charset=utf-8"
+  fi
+else
+  echo "No tested Lyr OS images ($LYROS_OUT/SHA256SUMS); leaving /download/lyros/ as it is."
+fi
+
 LYRSOFT_API_BASE="$API_BASE" node scripts/build-lyrsoft.mjs
 aws s3 sync dist-lyrsoft/assets/ "s3://$BUCKET/assets/" --cache-control "public,max-age=31536000,immutable"
 aws s3 sync dist-lyrsoft/brand/ "s3://$BUCKET/brand/" --cache-control "public,max-age=86400"
